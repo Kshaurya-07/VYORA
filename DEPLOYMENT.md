@@ -29,7 +29,7 @@ This guide outlines how to deploy VYORA AI to [Render](https://render.com) using
 - **Environment Variables**:
   - `PYTHON_VERSION`: `3.12.0`
   - `GEMINI_API_KEY`: *(Your Google Gemini API Key)*
-  - `GEMINI_MODEL`: `gemini-3.8-flash`
+  - `GEMINI_MODEL`: `gemini-2.0-flash`
   - `MODEL_CACHE_TTL_SECONDS`: `3600`
 
 ### 2. Frontend Static Site (`vyora-frontend`)

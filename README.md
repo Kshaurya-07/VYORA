@@ -32,7 +32,7 @@ It is powered by Google Gemini, FastAPI, Three.js, and React, with a dual-engine
 - Ingests MP4, WebM, MOV, AVI, MP3, WAV, and remote video streams
 - Visual analysis, including slide changes, presentations, on-screen code and diagrams, and OCR text
 - Chapter segmentation with start and end timestamps and takeaways
-- Named entity extraction for people, technologies, and organisations, and action-item extraction with urgency flags
+- Named entity extraction for people, technologies, and organisations, and action-item extraction (task, assignee/speaker, context, and timestamp)
 
 ### Media playback and timestamps
 
@@ -59,7 +59,7 @@ Four Three.js visualisers support the workspace and library views:
 ### Model handling
 
 - Dynamic model discovery from the Google API, listing the models accessible to the configured API key
-- The preferred model is configurable with `GEMINI_MODEL` and defaults to `gemini-3.8-flash`; if it is unavailable, the service falls back automatically to other available Gemini models, including `gemini-2.0-flash` and `gemini-1.5-flash`
+- The preferred model is configurable with `GEMINI_MODEL` and defaults to `gemini-2.0-flash`; if it is unavailable, the service falls back automatically to other available Gemini models, including `gemini-1.5-flash`
 - Retry handling with exponential backoff for rate limits (HTTP 429) and upstream disruptions (HTTP 503)
 - A model-discovery cache with a configurable TTL and manual invalidation
 
@@ -171,7 +171,7 @@ For full specifications, see `ENVIRONMENT_VARIABLES.md` in the repository.
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `GEMINI_API_KEY` | Yes | — | Google Gemini API key for extraction and Q&A |
-| `GEMINI_MODEL` | No | `gemini-3.8-flash` | Preferred Gemini model, with automatic fallback if unavailable |
+| `GEMINI_MODEL` | No | `gemini-2.0-flash` | Preferred Gemini model, with automatic fallback if unavailable |
 | `MODEL_CACHE_TTL_SECONDS` | No | `3600` | Model discovery cache TTL in seconds |
 | `PORT` | No | `8000` | Local HTTP port for the backend server |
 
@@ -186,7 +186,7 @@ For full specifications, see `ENVIRONMENT_VARIABLES.md` in the repository.
 ### System and diagnostics
 
 - `GET /health` or `GET /api/health` — Backend status, database connection, and uptime
-- `GET /ready` or `GET /api/ready` — Readiness check, including disk storage and environment readiness
+- `GET /ready` or `GET /api/ready` — Readiness check; verifies the SQLite database with `SELECT 1`
 - `GET /api/system/model-status` — Active model, discovery roster, and key health status
 - `GET /api/system/gemini-live-check` — Dry-run check against the Google GenAI API
 - `POST /api/system/model-cache/refresh` — Refresh the model discovery cache
@@ -203,8 +203,8 @@ For full specifications, see `ENVIRONMENT_VARIABLES.md` in the repository.
 
 - `GET /api/projects` — List media projects
 - `GET /api/projects/{project_id}` — Retrieve a project's metadata, chapters, OCR, and analysis
-- `DELETE /api/projects/{project_id}` — Delete a project and its local files
-- `GET /api/projects/{project_id}/search` — Search transcripts, OCR, and chapters
+- `DELETE /api/projects/{project_id}` — Delete a project, its database records (cascaded), and its uploaded file
+- `GET /api/projects/{project_id}/search` — Search transcript text (`text LIKE ?` on transcript segments)
 - `POST /api/chat` — Question answering against a processed project
 - `GET /api/knowledge-graph` — Knowledge map connecting projects and tags
 
@@ -216,7 +216,7 @@ For full specifications, see `ENVIRONMENT_VARIABLES.md` in the repository.
 
 ## Testing
 
-The backend test suite comprises 35 tests across 9 modules, covering API endpoints, Gemini uploads, model discovery, URL ingestion, failure recovery, end-to-end pipeline behaviour, media formats, schema compatibility, and JSON repair. These counts are as documented in the repository and were not independently re-run for this rewrite.
+The backend test suite comprises 72 tests across 9 modules, covering API endpoints, Gemini uploads, model discovery, URL ingestion, failure recovery, end-to-end pipeline behaviour, media formats, schema compatibility, and JSON repair.
 
 | Test module | Coverage |
 | --- | --- |

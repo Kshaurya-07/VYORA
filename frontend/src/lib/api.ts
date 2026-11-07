@@ -30,6 +30,11 @@ function resolveApiBase(): string {
 
 const API_BASE = resolveApiBase();
 
+/** Base URL of the backend API (e.g. `/api` locally, or the Render backend host + `/api`). */
+export function getApiBase(): string {
+  return API_BASE;
+}
+
 export function getStoredApiKey(): string {
   return localStorage.getItem('vyora_gemini_api_key') || '';
 }

@@ -306,5 +306,5 @@ async def ingest_remote_media_url(
         "source_url": validated_url,
         "file_path": str(save_path),
         "title": title,
-        "media_type": "video" if is_video else "audio",
+        "media_type": media_type,
     }

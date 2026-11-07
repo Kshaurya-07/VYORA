@@ -13,7 +13,7 @@ import {
   ExternalLink,
   ShieldCheck,
 } from 'lucide-react';
-import { fetchModelStatus, ModelStatusResponse } from '../../lib/api';
+import { fetchModelStatus, getApiBase, ModelStatusResponse } from '../../lib/api';
 
 interface LandingPageProps {
   onGetStarted: () => void;
@@ -497,7 +497,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             {/* Player Preview (7 cols) */}
             <div className="lg:col-span-7 space-y-3">
               <VideoPlayer
-                src="backend/samples/big_buck_bunny.mp4"
+                src={`${getApiBase()}/samples/big_buck_bunny.mp4`}
                 mediaType="video"
                 title="Big Buck Bunny (Sample Analysis)"
                 onTimeUpdate={(t) => setDemoTime(t)}

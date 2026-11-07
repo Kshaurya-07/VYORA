@@ -11,6 +11,10 @@ DB_PATH = BASE_DIR / "vyora.db"
 def get_db():
     conn = sqlite3.connect(str(DB_PATH), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    # Enforce ON DELETE CASCADE declared on child tables; SQLite disables
+    # foreign-key enforcement by default, so without this deleting a project
+    # left orphaned chapters, transcripts, notes, etc. behind.
+    conn.execute("PRAGMA foreign_keys=ON;")
     try:
         yield conn
     finally:

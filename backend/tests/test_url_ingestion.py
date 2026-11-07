@@ -113,3 +113,74 @@ def test_start_processing_with_youtube_url():
         data = response.json()
         assert data["project_id"] == "yt_dQw4w9WgXcQ"
         assert data["stage"] == "QUEUED"
+
+
+# --- Regression test for the direct-URL NameError (is_video undefined) ---
+class _FakeHeadResponse:
+    def __init__(self, url):
+        self.url = url
+        self.headers = {}
+
+
+class _FakeStreamResponse:
+    def __init__(self, url, body: bytes):
+        self.url = url
+        self.status_code = 200
+        self._body = body
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def aiter_bytes(self, chunk_size=65536):
+        for i in range(0, len(self._body), chunk_size):
+            yield self._body[i:i + chunk_size]
+
+
+class _FakeAsyncClient:
+    """Minimal httpx.AsyncClient stand-in serving a real local sample file."""
+
+    def __init__(self, body: bytes):
+        self._body = body
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def head(self, url):
+        return _FakeHeadResponse(url)
+
+    def stream(self, method, url):
+        return _FakeStreamResponse(url, self._body)
+
+
+@pytest.mark.asyncio
+async def test_ingest_direct_url_returns_media_type_without_name_error(tmp_path):
+    """Direct (non-YouTube) download used to crash with NameError: is_video.
+
+    Serves the bundled big_buck_bunny.mp4 sample through a fake HTTP client
+    and asserts the returned media_type matches the inspected file.
+    """
+    from pathlib import Path
+    body = (Path(__file__).resolve().parents[1] / "samples" / "big_buck_bunny.mp4").read_bytes()
+    mock_addr = [(2, 1, 0, '', ('93.184.216.34', 0))]  # Public example.com IP
+    with patch("socket.getaddrinfo", return_value=mock_addr), \
+         patch("app.services.url_ingestion_service.httpx.AsyncClient",
+               return_value=_FakeAsyncClient(body)):
+        res = await ingest_remote_media_url(
+            "https://example.com/big_buck_bunny.mp4",
+            title_hint="Big Buck Bunny",
+        )
+    assert res["kind"] == "direct_file"
+    assert res["media_type"] == "video"
+    assert res["title"] == "Big Buck Bunny"
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM projects WHERE id = ?", (res["file_id"],))
+        row = cursor.fetchone()
+        assert row is not None
+        assert row["media_type"] == "video"

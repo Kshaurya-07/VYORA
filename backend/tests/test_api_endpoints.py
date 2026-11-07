@@ -228,3 +228,61 @@ def test_stale_abandoned_job_recovery():
     assert res.status_code == 200
     assert res.json()["stage"] == "FAILED"
     assert "restart" in res.json()["message"].lower() or "stopped" in res.json()["message"].lower()
+
+
+def test_delete_project_removes_children_and_uploaded_file():
+    """Regression test: deleting a project used to leave orphaned rows and
+    the uploaded file on disk (foreign keys were not enforced)."""
+    from pathlib import Path
+    from app.config import UPLOAD_DIR
+    from app.database import get_db
+
+    project_id = "test_delete_cascade"
+    upload_file = UPLOAD_DIR / f"{project_id}.mp4"
+    upload_file.write_bytes(b"fake-media-bytes")
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO projects (id, user_id, title, media_type, filename, file_path, status)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (project_id, "default_user", "Delete me", "video", "delete.mp4", str(upload_file), "COMPLETED"),
+        )
+        cursor.execute(
+            "INSERT INTO chapters (project_id, start_time, start_time_formatted, end_time, end_time_formatted, title)"
+            " VALUES (?, 0, '00:00', 10, '00:10', 'Intro')",
+            (project_id,),
+        )
+        cursor.execute(
+            "INSERT INTO notes (id, project_id, user_id, title, content) VALUES (?, ?, ?, ?, ?)",
+            ("note_del_test", project_id, "default_user", "t", "c"),
+        )
+        conn.commit()
+
+    response = client.delete(f"/api/projects/{project_id}")
+    assert response.status_code == 200
+    assert response.json()["success"] is True
+    assert not upload_file.exists()
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM projects WHERE id = ?", (project_id,))
+        assert cursor.fetchone() is None
+        cursor.execute("SELECT * FROM chapters WHERE project_id = ?", (project_id,))
+        assert cursor.fetchone() is None
+        cursor.execute("SELECT * FROM notes WHERE project_id = ?", (project_id,))
+        assert cursor.fetchone() is None
+
+
+def test_sample_media_endpoint_serves_demo_video():
+    """Regression test: the landing-page demo video used to point at
+    'backend/samples/big_buck_bunny.mp4', a path nothing serves, so it 404'd.
+    The sample is now served via /api/samples/{filename}."""
+    response = client.get("/api/samples/big_buck_bunny.mp4")
+    assert response.status_code == 200
+    assert "video" in response.headers.get("content-type", "")
+    assert len(response.content) > 0
+
+
+def test_sample_media_endpoint_rejects_traversal():
+    assert client.get("/api/samples/%2e%2e%2fmain.py").status_code == 404
+    assert client.get("/api/samples/does_not_exist.mp4").status_code == 404

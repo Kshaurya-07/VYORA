@@ -9,7 +9,7 @@ This document details every environment variable utilized across VYORA AI servic
 | Variable | Required | Default | Scope | Purpose & Behavior |
 | :--- | :--- | :--- | :--- | :--- |
 | `GEMINI_API_KEY` | **Yes** (in production) | `None` | **Secret** (Server-side) | Primary Google Gemini API key used for multimodal video ingestion, chapter generation, and Q&A inference. |
-| `GEMINI_MODEL` | No | `gemini-3.8-flash` | Public / Non-secret | Preferred default model for inference. If unavailable to the key, the dynamic model discovery service automatically falls back to compatible verified models (`gemini-2.0-flash`, `gemini-1.5-flash`, etc.). |
+| `GEMINI_MODEL` | No | `gemini-2.0-flash` | Public / Non-secret | Preferred default model for inference. If unavailable to the key, the dynamic model discovery service automatically falls back to compatible verified models (`gemini-2.0-flash`, `gemini-1.5-flash`, etc.). |
 | `MODEL_CACHE_TTL_SECONDS` | No | `3600` (1 hour) | Non-secret | Duration to cache compatible Gemini models from the Google Model Listing API to avoid redundant requests on page load. |
 | `PORT` | Injected by host | `8000` | Non-secret | TCP port for the FastAPI Uvicorn server to bind. Render injects `$PORT` automatically. |
 | `PYTHON_VERSION` | No | `3.12.0` | Non-secret | Python runtime version specified in `render.yaml`. |

@@ -22,7 +22,7 @@ from fastapi import (
     Query,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.responses import StreamingResponse, JSONResponse, FileResponse
 from pydantic import BaseModel, Field
 from google import genai
 
@@ -384,10 +384,29 @@ async def get_project_details(project_id: str):
 
 @app.delete("/api/projects/{project_id}")
 async def delete_project(project_id: str):
+    file_path = None
     with get_db() as conn:
         cursor = conn.cursor()
+        cursor.execute("SELECT file_path FROM projects WHERE id = ?", (project_id,))
+        row = cursor.fetchone()
+        if row:
+            file_path = row["file_path"]
         cursor.execute("DELETE FROM projects WHERE id = ?", (project_id,))
         conn.commit()
+    # With PRAGMA foreign_keys=ON (see database.get_db), deleting the project
+    # now cascades to its chapters, transcripts, notes, bookmarks, etc.
+    # Also remove the uploaded file from disk. Only delete files inside the
+    # uploads directory: YouTube projects store a URL as file_path, and the
+    # seeded demo project points at backend/samples/, neither of which may
+    # be deleted here.
+    if file_path:
+        try:
+            path = Path(file_path)
+            upload_root = UPLOAD_DIR.resolve()
+            if path.exists() and path.is_file() and upload_root in path.resolve().parents:
+                path.unlink()
+        except Exception:
+            logger.warning(f"[VYORA AI] Could not delete uploaded file for project {project_id}: {file_path}")
     return {"success": True, "message": "Project deleted successfully"}
 
 # ----------------- Transcript Search -----------------
@@ -889,6 +908,22 @@ async def list_sample_media():
                 "size": f.stat().st_size
             })
     return samples
+
+@app.get("/api/samples/{filename}")
+async def get_sample_media(filename: str):
+    """Serve a bundled sample file (e.g. big_buck_bunny.mp4) for the landing
+    page demo player. The filename must be a plain file name inside the
+    samples directory; path traversal is rejected."""
+    if "/" in filename or "\\" in filename or filename.startswith("."):
+        raise HTTPException(status_code=404, detail="Sample not found")
+    sample_path = (SAMPLES_DIR / filename).resolve()
+    if SAMPLES_DIR.resolve() not in sample_path.parents:
+        raise HTTPException(status_code=404, detail="Sample not found")
+    if sample_path.suffix.lower() not in ['.mp4', '.webm', '.mov', '.mp3', '.wav']:
+        raise HTTPException(status_code=404, detail="Sample not found")
+    if not sample_path.is_file():
+        raise HTTPException(status_code=404, detail="Sample not found")
+    return FileResponse(str(sample_path), media_type=get_media_mime_type(sample_path))
 
 # Optional unified SPA static assets serving
 dist_dir = BASE_DIR.parent / "dist"
