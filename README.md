@@ -7,6 +7,7 @@ Repository: Video-Media-Knowledge-Extractor
 ## Table of Contents
 
 - [Overview](#overview)
+- [Screenshots](#screenshots)
 - [Features](#features)
 - [System Architecture](#system-architecture)
 - [Project Structure](#project-structure)
@@ -24,6 +25,14 @@ Repository: Video-Media-Knowledge-Extractor
 VYORA AI is a full-stack platform for analysing video and audio. Instead of treating video only as audio to transcribe, it combines visual scene analysis, audio transcripts, on-screen text, speaker sentiment, and structured entities into chapters, summaries, and a question-and-answer interface.
 
 It is powered by Google Gemini, FastAPI, Three.js, and React, with a dual-engine media player, a 3D timeline view, and source-grounded Q&A with clickable timestamp references.
+
+## Screenshots
+
+![VYORA AI landing page](screenshots/vyora_homepage.png)
+
+![VYORA AI dashboard](screenshots/vyora_dashboard.png)
+
+![VYORA AI workspace](screenshots/vyora_workspace.png)
 
 ## Features
 
@@ -82,7 +91,23 @@ The system has four main parts:
 
 ```text
 VYORA-AI/
+├── .env.example
+├── DEPLOYMENT.md
+├── ENVIRONMENT_VARIABLES.md
+├── LICENSE
+├── README.md
+├── package.json
+├── render.yaml
+├── screenshots/
+│   ├── vyora_homepage.png
+│   ├── vyora_dashboard.png
+│   └── vyora_workspace.png
+├── test_live_render_integration.py
 ├── backend/
+│   ├── .env.example
+│   ├── generate_demo_media.py
+│   ├── requirements.txt
+│   ├── run.py
 │   ├── app/
 │   │   ├── main.py
 │   │   ├── config.py
@@ -90,38 +115,67 @@ VYORA-AI/
 │   │   ├── models/
 │   │   │   └── schemas.py
 │   │   └── services/
+│   │       ├── diagnostic_logger.py
 │   │       ├── gemini_extractor.py
-│   │       ├── model_discovery_service.py
-│   │       ├── url_ingestion_service.py
-│   │       ├── qa_service.py
 │   │       ├── media_service.py
-│   │       └── pipeline_service.py
+│   │       ├── model_discovery_service.py
+│   │       ├── pipeline_service.py
+│   │       ├── qa_service.py
+│   │       └── url_ingestion_service.py
+│   ├── data_cache/
+│   │   └── demo_presentation.json
 │   ├── migrations/
 │   │   └── 001_initial_schema.sql
 │   ├── samples/
+│   │   ├── big_buck_bunny.mp4
+│   │   └── demo_presentation.wav
 │   ├── tests/
-│   ├── requirements.txt
-│   ├── run.py
-│   └── .env.example
-├── frontend/
-│   ├── src/
-│   │   ├── components/
-│   │   │   ├── 3d/
-│   │   │   ├── pages/
-│   │   │   ├── VideoPlayer.tsx
-│   │   │   ├── SettingsModal.tsx
-│   │   │   ├── ExportModal.tsx
-│   │   │   └── ModelStatusModal.tsx
-│   │   ├── lib/
-│   │   │   ├── api.ts
-│   │   │   └── types.ts
-│   │   ├── App.tsx
-│   │   └── index.css
-│   ├── package.json
-│   └── vite.config.ts
-├── ENVIRONMENT_VARIABLES.md
-├── DEPLOYMENT.md
-└── README.md
+│   │   ├── test_api_endpoints.py
+│   │   ├── test_e2e_video_pipeline.py
+│   │   ├── test_failure_recovery_scenarios.py
+│   │   ├── test_gemini_upload.py
+│   │   ├── test_json_repair.py
+│   │   ├── test_media_formats.py
+│   │   ├── test_model_discovery.py
+│   │   ├── test_schema_compatibility.py
+│   │   └── test_url_ingestion.py
+│   └── uploads/
+│       └── .gitkeep
+└── frontend/
+    ├── index.html
+    ├── package.json
+    ├── package-lock.json
+    ├── postcss.config.js
+    ├── tailwind.config.js
+    ├── tsconfig.json
+    ├── vite.config.ts
+    └── src/
+        ├── App.tsx
+        ├── index.css
+        ├── main.tsx
+        ├── vite-env.d.ts
+        ├── components/
+        │   ├── 3d/
+        │   │   ├── KnowledgeMap3D.tsx
+        │   │   ├── ProcessingCore3D.tsx
+        │   │   ├── SpatialTimeline3D.tsx
+        │   │   └── VyoraIntelligenceOrbit.tsx
+        │   ├── pages/
+        │   │   ├── AuthPage.tsx
+        │   │   ├── DashboardPage.tsx
+        │   │   ├── ImportPage.tsx
+        │   │   ├── LandingPage.tsx
+        │   │   ├── LibraryPage.tsx
+        │   │   └── WorkspacePage.tsx
+        │   ├── ExportModal.tsx
+        │   ├── LatencyChart.tsx
+        │   ├── ModelStatusModal.tsx
+        │   ├── ScrollParticlePhases.tsx
+        │   ├── SettingsModal.tsx
+        │   └── VideoPlayer.tsx
+        └── lib/
+            ├── api.ts
+            └── types.ts
 ```
 
 ## Getting Started
