@@ -91,6 +91,7 @@ The system has four main parts:
 
 ```text
 VYORA-AI/
+├── .node-version
 ├── .env.example
 ├── DEPLOYMENT.md
 ├── ENVIRONMENT_VARIABLES.md
@@ -142,6 +143,7 @@ VYORA-AI/
 │   └── uploads/
 │       └── .gitkeep
 └── frontend/
+    ├── .node-version
     ├── index.html
     ├── package.json
     ├── package-lock.json
@@ -183,7 +185,7 @@ VYORA-AI/
 ### Prerequisites
 
 - Python 3.10 or higher (Python 3.12 verified)
-- Node.js 18 or higher, and npm
+- Node.js 20 or higher (20.18.0 pinned in `.node-version`), and npm
 - A Google Gemini API key
 
 ### Backend setup
@@ -243,6 +245,7 @@ For full specifications, see `ENVIRONMENT_VARIABLES.md` in the repository.
 - `GET /ready` or `GET /api/ready` — Readiness check; verifies the SQLite database with `SELECT 1`
 - `GET /api/system/model-status` — Active model, discovery roster, and key health status
 - `GET /api/system/gemini-live-check` — Dry-run check against the Google GenAI API
+- `GET /api/config` — Configured model, provider, and API key status
 - `POST /api/system/model-cache/refresh` — Refresh the model discovery cache
 - `POST /api/verify-key` — Validate an API key provided in the request body
 
@@ -252,6 +255,11 @@ For full specifications, see `ENVIRONMENT_VARIABLES.md` in the repository.
 - `POST /api/ingest/url` — Ingest a public YouTube URL or direct video stream, with SSRF validation
 - `POST /api/process/start` — Start an asynchronous extraction job
 - `GET /api/jobs/{job_id}` — Poll job status, stage, progress, and diagnostic messages
+
+### Extraction and analysis
+
+- `POST /api/extract/{file_id}` — Run extraction for an uploaded file and return chapters, transcript, and analysis
+- `GET /api/analysis/{file_id}` — Retrieve the cached extraction result for a media file
 
 ### Knowledge and analytics
 
@@ -266,7 +274,14 @@ For full specifications, see `ENVIRONMENT_VARIABLES.md` in the repository.
 
 - `GET /api/media/{file_id}` — Stream video or audio with HTTP range support
 - `GET /api/projects/{id}/notes` and `POST /api/projects/{id}/notes` — Timestamped notes
+- `DELETE /api/notes/{note_id}` — Delete a note
 - `GET /api/projects/{id}/bookmarks` and `POST /api/projects/{id}/bookmarks` — Timestamped bookmarks
+- `DELETE /api/bookmarks/{bookmark_id}` — Delete a bookmark
+
+### Samples
+
+- `GET /api/samples` — List the bundled demo media files
+- `GET /api/samples/{filename}` — Serve a bundled sample file for the demo player
 
 ## Testing
 
