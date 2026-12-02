@@ -179,12 +179,25 @@ def init_db():
         )
         """)
 
+        # 11. Quizzes Table (one quiz per project; regenerating overwrites)
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS quizzes (
+            project_id TEXT PRIMARY KEY,
+            questions TEXT NOT NULL, -- JSON string of QuizQuestion list
+            question_count INTEGER NOT NULL,
+            model TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+        )
+        """)
+
         # Indexes for fast querying
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_transcripts_pid ON transcript_segments(project_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_chapters_pid ON chapters(project_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_notes_pid ON notes(project_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_bookmarks_pid ON bookmarks(project_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_chat_pid ON chat_messages(project_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_quizzes_pid ON quizzes(project_id)")
 
         # Ensure schema migrations for model discovery & selection metadata
         cursor.execute("PRAGMA table_info(processing_jobs)")

@@ -126,3 +126,49 @@ class VerifyKeyRequest(BaseModel):
 class VerifyKeyResponse(BaseModel):
     valid: bool
     message: str
+
+class QuizQuestion(BaseModel):
+    question: str = Field(..., description="Multiple-choice question about the media")
+    options: List[str] = Field(
+        ..., min_length=4, max_length=4,
+        description="Exactly 4 answer options, only one correct",
+    )
+    correct_answer_index: int = Field(
+        ..., ge=0, le=3, description="Index (0-3) of the correct option",
+    )
+    explanation: str = Field(
+        default="", description="One or two sentences explaining the answer",
+    )
+    timestamp: TimestampCitation = Field(
+        ..., description="Where the answer is discussed in the media",
+    )
+
+
+class QuizGenerationResult(BaseModel):
+    """Schema sent to Gemini as the structured-output shape for quiz generation."""
+
+    questions: List[QuizQuestion] = Field(
+        default_factory=list, description="Generated multiple-choice questions",
+    )
+
+
+class Quiz(BaseModel):
+    project_id: str = Field(..., description="Project (media) the quiz belongs to")
+    questions: List[QuizQuestion] = Field(
+        default_factory=list, description="Quiz questions with answers and citations",
+    )
+    question_count: int = Field(default=0, description="Number of questions in the quiz")
+    model: Optional[str] = Field(
+        None, description="Gemini model that generated the quiz",
+    )
+    created_at: str = Field(default="", description="When the quiz was generated")
+
+
+class QuizGenerateRequest(BaseModel):
+    num_questions: int = Field(
+        default=8, ge=3, le=15,
+        description="How many questions to generate (3-15, default 8)",
+    )
+    api_key: Optional[str] = Field(
+        None, description="Optional Gemini API key override (else server key)",
+    )

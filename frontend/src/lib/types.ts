@@ -154,3 +154,19 @@ export interface ProcessingJobStatus {
   model_selection_mode?: string;
   fallback_history?: string;
 }
+
+export interface QuizQuestion {
+  question: string;
+  options: string[];
+  correct_answer_index: number;
+  explanation: string;
+  timestamp: TimestampCitation;
+}
+
+export interface Quiz {
+  project_id: string;
+  questions: QuizQuestion[];
+  question_count: number;
+  model?: string;
+  created_at: string;
+}

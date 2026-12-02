@@ -6,6 +6,7 @@ import {
   TimestampCitation,
   ProcessingJobStatus,
   TranscriptSegment,
+  Quiz,
 } from './types';
 import { KnowledgeGraphNode, KnowledgeGraphLink } from '../components/3d/KnowledgeMap3D';
 
@@ -525,4 +526,33 @@ export async function askMediaQuestion(
 
 export function getMediaStreamUrl(fileId: string): string {
   return `${API_BASE}/media/${fileId}`;
+}
+
+export async function fetchQuiz(projectId: string): Promise<Quiz | null> {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/quiz`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error('Failed to load quiz');
+  return await res.json();
+}
+
+export async function generateQuiz(projectId: string, numQuestions: number = 8): Promise<Quiz> {
+  const key = getStoredApiKey();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (key) headers['X-Gemini-Api-Key'] = key;
+
+  const res = await fetch(`${API_BASE}/projects/${projectId}/quiz`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      num_questions: numQuestions,
+      api_key: key || undefined,
+    }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Quiz generation failed' }));
+    throw new Error(err.detail || 'Quiz generation failed');
+  }
+
+  return await res.json();
 }

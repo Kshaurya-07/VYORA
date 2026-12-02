@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { MediaAnalysisResult, Note, Bookmark } from '../../lib/types';
 import { VideoPlayer, VideoPlayerHandle, formatTimestamp, parseTimestamp } from '../VideoPlayer';
+import { QuizPanel } from '../QuizPanel';
 import { SpatialTimeline3D } from '../3d/SpatialTimeline3D';
 import { KnowledgeMap3D, KnowledgeGraphNode, KnowledgeGraphLink } from '../3d/KnowledgeMap3D';
 import {
@@ -36,8 +37,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [currentTime, setCurrentTime] = useState(0);
   const playerRef = useRef<VideoPlayerHandle>(null);
 
-  // Active underlined text tab: Chapters | Transcript | Q&A | Map | Notes
-  const [activeTab, setActiveTab] = useState<'chapters' | 'transcript' | 'qa' | 'map' | 'notes'>('chapters');
+  // Active underlined text tab: Chapters | Transcript | Q&A | Quiz | Map | Notes
+  const [activeTab, setActiveTab] = useState<'chapters' | 'transcript' | 'qa' | 'quiz' | 'map' | 'notes'>('chapters');
   const [transcriptSearch, setTranscriptSearch] = useState('');
 
   // Notes and Bookmarks
@@ -183,6 +184,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     { id: 'chapters' as const, label: `Chapters (${analysis.chapters.length})` },
     { id: 'transcript' as const, label: `Transcript (${analysis.transcript.length})` },
     { id: 'qa' as const, label: 'Q&A' },
+    { id: 'quiz' as const, label: 'Quiz' },
     { id: 'map' as const, label: '3D Map' },
     { id: 'notes' as const, label: `Notes (${notes.length + bookmarks.length})` },
   ];
@@ -458,6 +460,16 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   </button>
                 </form>
               </div>
+            )}
+
+            {/* Tab 3b: Quiz */}
+            {activeTab === 'quiz' && (
+              <QuizPanel
+                fileId={analysis.file_id}
+                hasApiKey={hasApiKey}
+                onSeek={handleSeek}
+                onOpenSettings={onOpenSettings}
+              />
             )}
 
             {/* Tab 4: 3D Map */}

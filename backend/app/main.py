@@ -40,6 +40,8 @@ from app.models.schemas import (
     ChatResponse,
     VerifyKeyRequest,
     VerifyKeyResponse,
+    Quiz,
+    QuizGenerateRequest,
 )
 from app.services.media_service import (
     get_media_path,
@@ -59,6 +61,7 @@ from app.services.gemini_extractor import (
     sanitize_error_message,
 )
 from app.services.qa_service import answer_media_question
+from app.services.quiz_service import generate_quiz, get_saved_quiz
 from app.services.model_discovery_service import (
     get_model_status_payload,
     get_active_model_selection,
@@ -853,6 +856,45 @@ async def chat_with_media(
         pass
 
     return response
+
+# ----------------- Quiz Generator -----------------
+@app.post("/api/projects/{project_id}/quiz", response_model=Quiz)
+async def generate_project_quiz(
+    project_id: str,
+    req: QuizGenerateRequest,
+    x_gemini_api_key: Optional[str] = Header(None),
+):
+    """Generate (or regenerate) a revision quiz for a processed project."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, status FROM projects WHERE id = ?", (project_id,))
+        row = cursor.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Project not found")
+        if row["status"] != "COMPLETED":
+            raise HTTPException(
+                status_code=409,
+                detail="Process the media before generating a quiz.",
+            )
+
+    key = req.api_key or x_gemini_api_key
+    return await generate_quiz(
+        file_id=project_id,
+        num_questions=req.num_questions,
+        api_key=key,
+    )
+
+
+@app.get("/api/projects/{project_id}/quiz", response_model=Quiz)
+async def get_project_quiz(project_id: str):
+    """Return the stored quiz for a project (404 if none generated yet)."""
+    quiz = get_saved_quiz(project_id)
+    if not quiz:
+        raise HTTPException(
+            status_code=404,
+            detail="No quiz has been generated for this project yet.",
+        )
+    return quiz
 
 @app.api_route("/api/media/{file_id}", methods=["GET", "HEAD"])
 @app.api_route("/api/stream/{file_id}", methods=["GET", "HEAD"])

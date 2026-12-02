@@ -54,6 +54,14 @@ It is powered by Google Gemini, FastAPI, Three.js, and React, with a dual-engine
 - A question-and-answer interface grounded in the video's transcripts, visual descriptions, and OCR content
 - Answers include timestamp citations, so claims can be checked against the source material
 
+### Quiz generation
+
+Generate a multiple-choice revision quiz from any processed recording.
+Each question has four options, one correct answer, a short
+explanation, and a timestamp citation that seeks the player to the
+moment the answer is discussed. One quiz is stored per project;
+regenerating replaces it. Available in the workspace under the Quiz tab.
+
 ### 3D interface
 
 Four Three.js visualisers support the workspace and library views:
@@ -268,6 +276,8 @@ For full specifications, see `ENVIRONMENT_VARIABLES.md` in the repository.
 - `DELETE /api/projects/{project_id}` — Delete a project, its database records (cascaded), and its uploaded file
 - `GET /api/projects/{project_id}/search` — Search transcript text (`text LIKE ?` on transcript segments)
 - `POST /api/chat` — Question answering against a processed project
+- `POST /api/projects/{project_id}/quiz` — Generate (or regenerate) a revision quiz for a processed project; body `{ "num_questions": 8 }` (3–15, default 8)
+- `GET /api/projects/{project_id}/quiz` — Retrieve the stored quiz for a project (404 if none generated yet)
 - `GET /api/knowledge-graph` — Knowledge map connecting projects and tags
 
 ### Streaming, notes, and bookmarks
@@ -285,7 +295,7 @@ For full specifications, see `ENVIRONMENT_VARIABLES.md` in the repository.
 
 ## Testing
 
-The backend test suite comprises 72 tests across 9 modules, covering API endpoints, Gemini uploads, model discovery, URL ingestion, failure recovery, end-to-end pipeline behaviour, media formats, schema compatibility, and JSON repair.
+The backend test suite comprises 80 tests across 10 modules, covering API endpoints, Gemini uploads, model discovery, URL ingestion, failure recovery, end-to-end pipeline behaviour, media formats, schema compatibility, JSON repair, and quiz generation.
 
 | Test module | Coverage |
 | --- | --- |
