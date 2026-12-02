@@ -1,1 +1,1 @@
-{"$schema":"https://openapi.vercel.sh/vercel.json","buildCommand":"cd .. && python build.py","framework":null,"functions":{"server.py":{"maxDuration":60}},"outputDirectory":"dist"}
+{"$schema":"https://openapi.vercel.sh/vercel.json","buildCommand":"python build.py || (cd .. && python build.py)","framework":null,"functions":{"server.py":{"maxDuration":60}},"outputDirectory":"dist"}
