@@ -37,7 +37,6 @@ import {
   AlertCircle,
   Compass,
   Cpu,
-  RefreshCw,
 } from 'lucide-react';
 
 export const App: React.FC = () => {
@@ -98,7 +97,7 @@ export const App: React.FC = () => {
     });
   };
 
-  // Initial session & key hydration with Render Free Tier cold-start awareness
+  // Initial session & key hydration
   useEffect(() => {
     const storedUser = getStoredUser();
     if (storedUser) setUser(storedUser);
@@ -193,7 +192,7 @@ export const App: React.FC = () => {
     ],
     action_items: [
       { task: 'Benchmark cross-modal attention latency under 1080p60 inputs', context: 'Architecture Evaluation', timestamp: '03:15' },
-      { task: 'Integrate streaming 64KB direct-to-disk chunking for Render Free Tier', context: 'Production Deployment', timestamp: '05:40' },
+      { task: 'Integrate streaming 64KB direct-to-disk chunking', context: 'Production Deployment', timestamp: '05:40' },
       { task: 'Validate grounded timestamp citations with confidence score thresholding', context: 'Evaluation Harness', timestamp: '07:25' }
     ],
     entities: [
@@ -391,16 +390,6 @@ export const App: React.FC = () => {
 
           {/* Main App Canvas */}
           <div className="flex-1 flex flex-col min-w-0 overflow-y-auto bg-[#f1f1ef]">
-            {/* Render Free Tier Cold-Start Indicator Banner */}
-            {connectionState === 'waking_up' && (
-              <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-center text-xs font-mono text-amber-900 flex items-center justify-center gap-2">
-                <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-600 shrink-0" />
-                <span>
-                  <strong>Render Cold Start:</strong> Backend container waking from sleep (~30–50s). Requests reconnect automatically.
-                </span>
-              </div>
-            )}
-
             {/* Top Workspace Header Bar */}
             <header className="px-6 py-3 border-b border-neutral-300 bg-white/85 backdrop-blur-md sticky top-0 z-20 flex items-center justify-between">
               <div className="flex items-center gap-3">
@@ -421,16 +410,7 @@ export const App: React.FC = () => {
                 )}
 
                 {/* Dynamic Gemini Auto Model Status Pill */}
-                {connectionState === 'waking_up' ? (
-                  <div
-                    className="flex items-center gap-2 px-3 py-1.5 rounded-sm border text-xs font-mono bg-amber-50 border-amber-300 text-amber-900 animate-pulse cursor-wait"
-                    title="Render instance is spinning up (~30-50s)"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-600" />
-                    <span>Render Waking Up (~30s)</span>
-                  </div>
-                ) : (
-                  <button
+                <button
                     onClick={() => {
                       if (!hasApiKey) {
                         setIsSettingsOpen(true);
@@ -470,8 +450,7 @@ export const App: React.FC = () => {
                     ) : (
                       <AlertCircle className="w-3 h-3 text-amber-600" />
                     )}
-                  </button>
-                )}
+                </button>
               </div>
             </header>
 

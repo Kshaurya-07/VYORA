@@ -138,7 +138,7 @@ async def ingest_remote_media_url(
 ) -> Dict[str, Any]:
     """
     Ingest a validated remote video link (YouTube or direct HTTP media stream).
-    Registers the media project into SQLite and returns ingestion details.
+    Registers the media project into Postgres and returns ingestion details.
     """
     validated_url = validate_url_security(raw_url)
 
@@ -157,7 +157,7 @@ async def ingest_remote_media_url(
                 id, user_id, title, description, media_type, filename, file_path,
                 source_url, duration_seconds, duration_formatted, status
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 source_url = excluded.source_url,
@@ -276,7 +276,7 @@ async def ingest_remote_media_url(
             id, user_id, title, description, media_type, filename, file_path,
             source_url, duration_seconds, duration_formatted, status
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT(id) DO UPDATE SET
             title = excluded.title,
             source_url = excluded.source_url,

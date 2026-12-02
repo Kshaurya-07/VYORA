@@ -33,7 +33,7 @@ def recover_all_stale_jobs() -> int:
     with get_db() as conn:
         cursor = conn.cursor()
         if active_ids:
-            placeholders = ",".join("?" for _ in active_ids)
+            placeholders = ",".join("%s" for _ in active_ids)
             cursor.execute(f"""
                 UPDATE processing_jobs
                 SET stage = 'FAILED',
@@ -96,7 +96,7 @@ def get_active_job_for_project(project_id: str) -> Optional[Dict[str, Any]]:
         cursor.execute(
             """
             SELECT * FROM processing_jobs 
-            WHERE project_id = ? AND stage NOT IN ('COMPLETED', 'FAILED')
+            WHERE project_id = %s AND stage NOT IN ('COMPLETED', 'FAILED')
             ORDER BY created_at DESC LIMIT 1
             """,
             (project_id,)
@@ -112,7 +112,7 @@ def get_active_job_for_project(project_id: str) -> Optional[Dict[str, Any]]:
                     message = 'Previous processing attempt was interrupted (server restart). Ready to retry.',
                     error_message = 'Job was interrupted before completion. You can restart processing.',
                     updated_at = CURRENT_TIMESTAMP
-                WHERE job_id = ?
+                WHERE job_id = %s
             """, (stale_id,))
             conn.commit()
             # Return None so start_processing can immediately initiate a fresh job
@@ -155,10 +155,10 @@ def update_job_status(
         cursor = conn.cursor()
         cursor.execute("""
         UPDATE processing_jobs
-        SET stage = ?, progress_percent = ?, message = ?, error_message = ?,
-            selected_model = ?, model_selection_mode = ?, fallback_history = ?,
-            correlation_id = ?, updated_at = CURRENT_TIMESTAMP
-        WHERE job_id = ?
+        SET stage = %s, progress_percent = %s, message = %s, error_message = %s,
+            selected_model = %s, model_selection_mode = %s, fallback_history = %s,
+            correlation_id = %s, updated_at = CURRENT_TIMESTAMP
+        WHERE job_id = %s
         """, (stage, progress, message, error, model, mode, fb_hist, corr_id, job_id))
         conn.commit()
 
@@ -238,8 +238,8 @@ async def process_media_background_job(
             # Update project info
             cursor.execute("""
             UPDATE projects
-            SET title = ?, description = ?, duration_seconds = ?, duration_formatted = ?, status = 'COMPLETED', selected_model = ?
-            WHERE id = ?
+            SET title = %s, description = %s, duration_seconds = %s, duration_formatted = %s, status = 'COMPLETED', selected_model = %s
+            WHERE id = %s
             """, (
                 analysis.title,
                 analysis.overview,
@@ -251,8 +251,14 @@ async def process_media_background_job(
 
             # Save summary
             cursor.execute("""
-            INSERT OR REPLACE INTO summaries (project_id, overview, executive_summary, key_takeaways, action_items, sentiment_and_tone)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO summaries (project_id, overview, executive_summary, key_takeaways, action_items, sentiment_and_tone)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON CONFLICT (project_id) DO UPDATE SET
+                overview = EXCLUDED.overview,
+                executive_summary = EXCLUDED.executive_summary,
+                key_takeaways = EXCLUDED.key_takeaways,
+                action_items = EXCLUDED.action_items,
+                sentiment_and_tone = EXCLUDED.sentiment_and_tone
             """, (
                 project_id,
                 analysis.overview,
@@ -263,16 +269,16 @@ async def process_media_background_job(
             ))
 
             # Clear previous entries if re-processing
-            cursor.execute("DELETE FROM chapters WHERE project_id = ?", (project_id,))
-            cursor.execute("DELETE FROM transcript_segments WHERE project_id = ?", (project_id,))
-            cursor.execute("DELETE FROM visual_scenes WHERE project_id = ?", (project_id,))
-            cursor.execute("DELETE FROM entities WHERE project_id = ?", (project_id,))
+            cursor.execute("DELETE FROM chapters WHERE project_id = %s", (project_id,))
+            cursor.execute("DELETE FROM transcript_segments WHERE project_id = %s", (project_id,))
+            cursor.execute("DELETE FROM visual_scenes WHERE project_id = %s", (project_id,))
+            cursor.execute("DELETE FROM entities WHERE project_id = %s", (project_id,))
 
             # Insert chapters
             for ch in analysis.chapters:
                 cursor.execute("""
                 INSERT INTO chapters (project_id, start_time, start_time_formatted, end_time, end_time_formatted, title, summary, key_moments)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 """, (
                     project_id,
                     ch.start_time,
@@ -288,7 +294,7 @@ async def process_media_background_job(
             for tr in analysis.transcript:
                 cursor.execute("""
                 INSERT INTO transcript_segments (project_id, start_time, start_time_formatted, end_time, end_time_formatted, speaker, text)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
                 """, (
                     project_id,
                     tr.start_time,
@@ -303,7 +309,7 @@ async def process_media_background_job(
             for vs in analysis.visual_scenes:
                 cursor.execute("""
                 INSERT INTO visual_scenes (project_id, start_time, start_time_formatted, end_time, end_time_formatted, description, visual_elements, detected_text)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
                 """, (
                     project_id,
                     vs.start_time,
@@ -319,7 +325,7 @@ async def process_media_background_job(
             for ent in analysis.entities:
                 cursor.execute("""
                 INSERT INTO entities (project_id, name, category, description, mentions_count, timestamps)
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (%s, %s, %s, %s, %s, %s)
                 """, (
                     project_id,
                     ent.name,
@@ -377,6 +383,6 @@ async def process_media_background_job(
         )
         with get_db() as conn:
             cursor = conn.cursor()
-            cursor.execute("UPDATE projects SET status = 'FAILED' WHERE id = ?", (project_id,))
+            cursor.execute("UPDATE projects SET status = 'FAILED' WHERE id = %s", (project_id,))
             conn.commit()
 

@@ -4,7 +4,7 @@ Generates a multiple-choice revision quiz from a processed project's
 transcript and chapters, using the same Gemini setup, model fallback,
 and JSON-repair helpers as the Q&A service (qa_service.py).
 
-One quiz is stored per project (SQLite ``quizzes`` table); regenerating
+One quiz is stored per project (Postgres ``quizzes`` table); regenerating
 overwrites the previous quiz. No new paid services or API keys are used:
 generation reuses the configured Gemini key (server key or the user's
 ``X-Gemini-Api-Key`` header, same as Q&A).
@@ -172,7 +172,7 @@ def _normalize_questions(raw_questions: Any, duration_seconds: float) -> List[Qu
 def _load_analysis_context(file_id: str) -> Dict[str, Any]:
     """Return title/duration/chapters/transcript/selected_model for a project.
 
-    Prefers the cached extraction result; falls back to the SQLite tables
+    Prefers the cached extraction result; falls back to the Postgres tables
     so quizzes still work when the JSON cache has expired or was removed.
     Raises 404 when the project does not exist.
     """
@@ -191,7 +191,7 @@ def _load_analysis_context(file_id: str) -> Dict[str, Any]:
         cursor = conn.cursor()
         cursor.execute(
             "SELECT id, title, duration_seconds, duration_formatted, selected_model "
-            "FROM projects WHERE id = ?",
+            "FROM projects WHERE id = %s",
             (file_id,),
         )
         proj = cursor.fetchone()
@@ -199,13 +199,13 @@ def _load_analysis_context(file_id: str) -> Dict[str, Any]:
             raise HTTPException(status_code=404, detail="Project not found")
         cursor.execute(
             "SELECT start_time_formatted, end_time_formatted, title, summary "
-            "FROM chapters WHERE project_id = ? ORDER BY start_time ASC",
+            "FROM chapters WHERE project_id = %s ORDER BY start_time ASC",
             (file_id,),
         )
         chapters = [dict(r) for r in cursor.fetchall()]
         cursor.execute(
             "SELECT start_time_formatted, speaker, text "
-            "FROM transcript_segments WHERE project_id = ? ORDER BY start_time ASC",
+            "FROM transcript_segments WHERE project_id = %s ORDER BY start_time ASC",
             (file_id,),
         )
         transcript = [dict(r) for r in cursor.fetchall()]
@@ -225,8 +225,12 @@ def save_quiz(quiz: Quiz) -> None:
         cursor = conn.cursor()
         cursor.execute(
             """
-            INSERT OR REPLACE INTO quizzes (project_id, questions, question_count, model)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO quizzes (project_id, questions, question_count, model)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (project_id) DO UPDATE SET
+                questions = EXCLUDED.questions,
+                question_count = EXCLUDED.question_count,
+                model = EXCLUDED.model
             """,
             (
                 quiz.project_id,
@@ -244,7 +248,7 @@ def get_saved_quiz(file_id: str) -> Optional[Quiz]:
         cursor = conn.cursor()
         cursor.execute(
             "SELECT project_id, questions, question_count, model, created_at "
-            "FROM quizzes WHERE project_id = ?",
+            "FROM quizzes WHERE project_id = %s",
             (file_id,),
         )
         row = cursor.fetchone()

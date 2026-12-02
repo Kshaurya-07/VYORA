@@ -542,7 +542,7 @@ async def extract_media_knowledge(
         from app.database import get_db
         with get_db() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT source_url, filename, media_type FROM projects WHERE id = ?", (file_id,))
+            cursor.execute("SELECT source_url, filename, media_type FROM projects WHERE id = %s", (file_id,))
             prow = cursor.fetchone()
             if prow:
                 source_url = prow["source_url"]
@@ -590,13 +590,13 @@ async def extract_media_knowledge(
         if on_stage:
             on_stage("SENDING_TO_AI", 50.0, "Synchronizing video stream tokens with Gemini multimodal engine...")
     else:
-        # Optimization for Render Free Tier: Reuse valid existing Gemini file references
+        # Optimization: Reuse valid existing Gemini file references
         existing_ref = FILE_REF_REGISTRY.get(file_id)
         if not existing_ref:
             try:
                 with get_db() as conn:
                     cursor = conn.cursor()
-                    cursor.execute("SELECT gemini_file_name FROM projects WHERE id = ?", (file_id,))
+                    cursor.execute("SELECT gemini_file_name FROM projects WHERE id = %s", (file_id,))
                     row = cursor.fetchone()
                     if row and row["gemini_file_name"]:
                         existing_ref = row["gemini_file_name"]
@@ -663,7 +663,7 @@ async def extract_media_knowledge(
                 try:
                     with get_db() as conn:
                         cursor = conn.cursor()
-                        cursor.execute("UPDATE projects SET gemini_file_name = ? WHERE id = ?", (file_name, file_id))
+                        cursor.execute("UPDATE projects SET gemini_file_name = %s WHERE id = %s", (file_name, file_id))
                         conn.commit()
                 except Exception as e:
                     logger.warning(f"Could not persist gemini_file_name in projects: {e}")

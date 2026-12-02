@@ -81,7 +81,7 @@ async def test_ingest_youtube_url_creates_project():
         # Check DB entry
         with get_db() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM projects WHERE id = ?", ("yt_kJQP7kiw5Fk",))
+            cursor.execute("SELECT * FROM projects WHERE id = %s", ("yt_kJQP7kiw5Fk",))
             row = cursor.fetchone()
             assert row is not None
             assert row["media_type"] == "video"
@@ -103,7 +103,7 @@ def test_api_ingest_url_endpoint():
 
 def test_start_processing_with_youtube_url():
     mock_addr = [(2, 1, 0, '', ('142.250.190.46', 0))]
-    with patch("socket.getaddrinfo", return_value=mock_addr), \
+    with patch("socket.getaddrinfo", return_value=mock_addr),\
          patch("app.main.process_media_background_job") as mock_job:
         response = client.post("/api/process/start", json={
             "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
@@ -168,7 +168,7 @@ async def test_ingest_direct_url_returns_media_type_without_name_error(tmp_path)
     from pathlib import Path
     body = (Path(__file__).resolve().parents[1] / "samples" / "big_buck_bunny.mp4").read_bytes()
     mock_addr = [(2, 1, 0, '', ('93.184.216.34', 0))]  # Public example.com IP
-    with patch("socket.getaddrinfo", return_value=mock_addr), \
+    with patch("socket.getaddrinfo", return_value=mock_addr),\
          patch("app.services.url_ingestion_service.httpx.AsyncClient",
                return_value=_FakeAsyncClient(body)):
         res = await ingest_remote_media_url(
@@ -180,7 +180,7 @@ async def test_ingest_direct_url_returns_media_type_without_name_error(tmp_path)
     assert res["title"] == "Big Buck Bunny"
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM projects WHERE id = ?", (res["file_id"],))
+        cursor.execute("SELECT * FROM projects WHERE id = %s", (res["file_id"],))
         row = cursor.fetchone()
         assert row is not None
         assert row["media_type"] == "video"

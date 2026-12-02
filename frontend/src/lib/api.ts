@@ -31,7 +31,7 @@ function resolveApiBase(): string {
 
 const API_BASE = resolveApiBase();
 
-/** Base URL of the backend API (e.g. `/api` locally, or the Render backend host + `/api`). */
+/** Base URL of the backend API (e.g. `/api` locally, or the deployed backend host + `/api`). */
 export function getApiBase(): string {
   return API_BASE;
 }
@@ -81,7 +81,7 @@ export async function probeBackendWithBackoff(
         onStateUpdate(
           'waking_up',
           attempt + 1,
-          `Render Free Tier container is waking up (attempt ${attempt + 1}/${maxAttempts})...`
+          `Connecting to backend (attempt ${attempt + 1}/${maxAttempts})...`
         );
       }
       await new Promise((r) => setTimeout(r, delay));
@@ -102,7 +102,7 @@ export async function probeBackendWithBackoff(
         return true;
       }
     } catch {
-      // transient failure or timeout during cold start
+      // transient failure or timeout
     }
   }
 

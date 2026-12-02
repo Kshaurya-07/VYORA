@@ -30,7 +30,7 @@ def test_mp4_upload_and_metadata_inspection():
     # Verify project row was created in SQLite with correct inspected duration
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM projects WHERE id = ?", (file_id,))
+        cursor.execute("SELECT * FROM projects WHERE id = %s", (file_id,))
         proj = cursor.fetchone()
         assert proj is not None
         assert proj["filename"] == "big_buck_bunny.mp4"

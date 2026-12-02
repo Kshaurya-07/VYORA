@@ -117,7 +117,7 @@ export const ImportPage: React.FC<ImportPageProps> = ({
     try {
       const isReady = await probeBackendWithBackoff((_, __, msg) => setStatusMessage(msg), 3);
       if (!isReady) {
-        throw new Error('Backend is waking up from cold start. Please wait 15 seconds and try again.');
+        throw new Error('Backend is temporarily unavailable. Please try again in a few seconds.');
       }
 
       let fileId = '';

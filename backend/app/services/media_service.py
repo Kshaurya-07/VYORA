@@ -380,7 +380,7 @@ def inspect_media_file(filepath: Path) -> Dict[str, Any]:
 def range_stream(filepath: Path, range_header: str | None = None) -> Tuple[Generator, int, int, int, str]:
     """
     Supports HTTP Range requests for video/audio streaming with instant seeking.
-    Optimized for Render Free Tier (128KB chunks) to minimize RAM footprint.
+    Optimized for low-memory environments (128KB chunks) to minimize RAM footprint.
     Returns: (generator, start, end, file_size, content_type)
     """
     file_size = filepath.stat().st_size
@@ -425,7 +425,7 @@ def range_stream(filepath: Path, range_header: str | None = None) -> Tuple[Gener
 
 def cleanup_old_uploads(max_age_hours: float = 2.0, max_dir_size_mb: int = 250) -> int:
     """
-    Render Free Tier disk optimizer:
+    Disk optimizer:
     Cleans up old uploaded media files from UPLOAD_DIR once processed or expired,
     preventing ephemeral disk exhaustion while keeping DB metadata & Gemini references intact.
     """

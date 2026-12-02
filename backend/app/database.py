@@ -1,34 +1,50 @@
-import sqlite3
+import os
 import json
+import psycopg2
+from psycopg2.extras import RealDictCursor
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from contextlib import contextmanager
 from app.config import BASE_DIR
 
-DB_PATH = BASE_DIR / "vyora.db"
+
+def _get_dsn() -> str:
+    """Postgres connection string, from the environment only.
+
+    On Vercel this is the Supabase transaction pooler URL (POSTGRES_URL,
+    port 6543). Locally, set DATABASE_URL to a Postgres DSN (e.g. the
+    pgserver instance used by the test suite). There is intentionally no
+    SQLite fallback: Vercel functions have no persistent disk, so a local
+    database file cannot survive between invocations.
+    """
+    dsn = os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL")
+    if not dsn:
+        raise RuntimeError(
+            "DATABASE_URL (or POSTGRES_URL) is not set. "
+            "Set it to the Supabase Postgres connection string."
+        )
+    return dsn
+
 
 @contextmanager
 def get_db():
-    conn = sqlite3.connect(str(DB_PATH), timeout=30.0, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    # Enforce ON DELETE CASCADE declared on child tables; SQLite disables
-    # foreign-key enforcement by default, so without this deleting a project
-    # left orphaned chapters, transcripts, notes, etc. behind.
-    conn.execute("PRAGMA foreign_keys=ON;")
+    conn = psycopg2.connect(_get_dsn(), connect_timeout=15, cursor_factory=RealDictCursor)
     try:
         yield conn
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         try:
             conn.close()
         except Exception:
             pass
 
+
 def init_db():
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("PRAGMA journal_mode=WAL;")
-        cursor.execute("PRAGMA busy_timeout=30000;")
-        
+
         # 1. Projects Table
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS projects (
@@ -65,7 +81,7 @@ def init_db():
         # 3. Chapters Table
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS chapters (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id BIGSERIAL PRIMARY KEY,
             project_id TEXT NOT NULL,
             start_time REAL NOT NULL,
             start_time_formatted TEXT NOT NULL,
@@ -81,7 +97,7 @@ def init_db():
         # 4. Transcript Segments Table
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS transcript_segments (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id BIGSERIAL PRIMARY KEY,
             project_id TEXT NOT NULL,
             start_time REAL NOT NULL,
             start_time_formatted TEXT NOT NULL,
@@ -96,7 +112,7 @@ def init_db():
         # 5. Visual Scenes Table
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS visual_scenes (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id BIGSERIAL PRIMARY KEY,
             project_id TEXT NOT NULL,
             start_time REAL NOT NULL,
             start_time_formatted TEXT NOT NULL,
@@ -112,7 +128,7 @@ def init_db():
         # 6. Entities Table
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS entities (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id BIGSERIAL PRIMARY KEY,
             project_id TEXT NOT NULL,
             name TEXT NOT NULL,
             category TEXT NOT NULL,
@@ -200,8 +216,11 @@ def init_db():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_quizzes_pid ON quizzes(project_id)")
 
         # Ensure schema migrations for model discovery & selection metadata
-        cursor.execute("PRAGMA table_info(processing_jobs)")
-        job_cols = [row["name"] for row in cursor.fetchall()]
+        cursor.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_name = 'processing_jobs'"
+        )
+        job_cols = [row["column_name"] for row in cursor.fetchall()]
         if "selected_model" not in job_cols:
             cursor.execute("ALTER TABLE processing_jobs ADD COLUMN selected_model TEXT")
         if "model_selection_mode" not in job_cols:
@@ -211,16 +230,20 @@ def init_db():
         if "correlation_id" not in job_cols:
             cursor.execute("ALTER TABLE processing_jobs ADD COLUMN correlation_id TEXT")
 
-        cursor.execute("PRAGMA table_info(projects)")
-        proj_cols = [row["name"] for row in cursor.fetchall()]
+        cursor.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_name = 'projects'"
+        )
+        proj_cols = [row["column_name"] for row in cursor.fetchall()]
         if "selected_model" not in proj_cols:
             cursor.execute("ALTER TABLE projects ADD COLUMN selected_model TEXT")
         if "source_url" not in proj_cols:
             cursor.execute("ALTER TABLE projects ADD COLUMN source_url TEXT")
         if "gemini_file_name" not in proj_cols:
             cursor.execute("ALTER TABLE projects ADD COLUMN gemini_file_name TEXT")
-        
+
         conn.commit()
+
 
 # Seed default demo project into DB if empty
 def seed_demo_project_if_needed():
@@ -233,14 +256,14 @@ def seed_demo_project_if_needed():
 
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT id FROM projects WHERE id = ?", (demo["file_id"],))
+        cursor.execute("SELECT id FROM projects WHERE id = %s", (demo["file_id"],))
         if cursor.fetchone():
             return  # Already seeded
 
         # Insert project
         cursor.execute("""
         INSERT INTO projects (id, user_id, title, description, media_type, filename, file_path, duration_seconds, duration_formatted, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """, (
             demo["file_id"],
             "default_user",
@@ -257,7 +280,7 @@ def seed_demo_project_if_needed():
         # Insert summary
         cursor.execute("""
         INSERT INTO summaries (project_id, overview, executive_summary, key_takeaways, action_items, sentiment_and_tone)
-        VALUES (?, ?, ?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s, %s, %s)
         """, (
             demo["file_id"],
             demo["overview"],
@@ -271,7 +294,7 @@ def seed_demo_project_if_needed():
         for ch in demo["chapters"]:
             cursor.execute("""
             INSERT INTO chapters (project_id, start_time, start_time_formatted, end_time, end_time_formatted, title, summary, key_moments)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             """, (
                 demo["file_id"],
                 ch["start_time"],
@@ -287,7 +310,7 @@ def seed_demo_project_if_needed():
         for tr in demo["transcript"]:
             cursor.execute("""
             INSERT INTO transcript_segments (project_id, start_time, start_time_formatted, end_time, end_time_formatted, speaker, text)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
             """, (
                 demo["file_id"],
                 tr["start_time"],
@@ -302,7 +325,7 @@ def seed_demo_project_if_needed():
         for vs in demo.get("visual_scenes", []):
             cursor.execute("""
             INSERT INTO visual_scenes (project_id, start_time, start_time_formatted, end_time, end_time_formatted, description, visual_elements, detected_text)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             """, (
                 demo["file_id"],
                 vs["start_time"],
@@ -318,7 +341,7 @@ def seed_demo_project_if_needed():
         for ent in demo.get("entities", []):
             cursor.execute("""
             INSERT INTO entities (project_id, name, category, description, mentions_count, timestamps)
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s)
             """, (
                 demo["file_id"],
                 ent["name"],
@@ -331,7 +354,7 @@ def seed_demo_project_if_needed():
         # Seed sample note and bookmark
         cursor.execute("""
         INSERT INTO notes (id, project_id, user_id, timestamp_seconds, timestamp_formatted, title, content)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
         """, (
             "note_1",
             demo["file_id"],
@@ -344,7 +367,7 @@ def seed_demo_project_if_needed():
 
         cursor.execute("""
         INSERT INTO bookmarks (id, project_id, user_id, timestamp_seconds, timestamp_formatted, label)
-        VALUES (?, ?, ?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s, %s, %s)
         """, (
             "bm_1",
             demo["file_id"],
@@ -355,6 +378,7 @@ def seed_demo_project_if_needed():
         ))
 
         conn.commit()
+
 
 # Ensure tables and migrations are initialized on module load
 init_db()

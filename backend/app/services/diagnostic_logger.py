@@ -55,7 +55,7 @@ def log_diagnostic(
     if details:
         entry["details"] = details
 
-    # Structured single-line format easily searchable in Render / Datadog / CloudWatch
+    # Structured single-line format easily searchable in log aggregators (e.g. Datadog / CloudWatch)
     log_line = (
         f"[DIAGNOSTIC] [{timestamp}] event={event} job_id={job_id} corr_id={correlation_id} "
         f"stage={stage} elapsed={elapsed_seconds:.2f}s status={status}"

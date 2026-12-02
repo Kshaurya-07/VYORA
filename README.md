@@ -4,6 +4,10 @@ Turns long video and audio content into structured, searchable knowledge, with c
 
 Repository: Video-Media-Knowledge-Extractor
 
+Live site: https://vyora-6cis.vercel.app
+
+Deployment: Vercel-only — see [MIGRATION.md](MIGRATION.md) for the current status.
+
 ## Table of Contents
 
 - [Overview](#overview)
@@ -84,7 +88,7 @@ Four Three.js visualisers support the workspace and library views:
 
 - Asynchronous processing, decoupled from HTTP request timeouts
 - Job stages: `QUEUED`, `UPLOADING`, `EXTRACTING_AUDIO`, `TRANSCRIBING`, `IDENTIFYING_CHAPTERS`, `FINALIZING`, and `COMPLETED`
-- SQLite-backed job persistence, designed to survive server restarts
+- Postgres-backed job persistence (Supabase), designed to survive server restarts
 
 ## System Architecture
 
@@ -92,7 +96,7 @@ The system has four main parts:
 
 - **Frontend:** React with Vite and Three.js visualisations, including landing, dashboard, import, workspace, and library views
 - **Backend:** FastAPI with REST endpoints, SSRF validation, a background job engine, range streaming, and model discovery
-- **Storage:** SQLite for projects, jobs, notes, and bookmarks, plus a local disk cache for uploads
+- **Storage:** Postgres (Supabase) for projects, jobs, notes, and bookmarks, plus a local disk cache for uploads (moving to Supabase Storage)
 - **Google GenAI:** Gemini models and the Gemini Files API for multimodal analysis
 
 ## Project Structure
@@ -235,6 +239,7 @@ For full specifications, see `ENVIRONMENT_VARIABLES.md` in the repository.
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `GEMINI_API_KEY` | Yes | — | Google Gemini API key for extraction and Q&A |
+| `DATABASE_URL` | Yes | — | Postgres connection string (Supabase pooler URL on Vercel; `POSTGRES_URL` also works) |
 | `GEMINI_MODEL` | No | `gemini-2.0-flash` | Preferred Gemini model, with automatic fallback if unavailable |
 | `MODEL_CACHE_TTL_SECONDS` | No | `3600` | Model discovery cache TTL in seconds |
 | `PORT` | No | `8000` | Local HTTP port for the backend server |
@@ -243,14 +248,14 @@ For full specifications, see `ENVIRONMENT_VARIABLES.md` in the repository.
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `VITE_API_URL` | No | `http://localhost:8000` | Base URL of the backend API service |
+| `VITE_API_URL` | No | `http://localhost:8000` | Base URL of the backend API service; leave unset on Vercel (same-origin `/api`) |
 
 ## API Reference
 
 ### System and diagnostics
 
 - `GET /health` or `GET /api/health` — Backend status, database connection, and uptime
-- `GET /ready` or `GET /api/ready` — Readiness check; verifies the SQLite database with `SELECT 1`
+- `GET /ready` or `GET /api/ready` — Readiness check; verifies the Postgres database with `SELECT 1`
 - `GET /api/system/model-status` — Active model, discovery roster, and key health status
 - `GET /api/system/gemini-live-check` — Dry-run check against the Google GenAI API
 - `GET /api/config` — Configured model, provider, and API key status

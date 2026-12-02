@@ -1,60 +1,64 @@
-# VYORA AI — Deployment Guide for Render
+# VYORA AI — Deployment Guide (Vercel-only)
 
-This guide outlines how to deploy VYORA AI to [Render](https://render.com) using either the automated Blueprint or manual service setup.
+The whole app runs on Vercel. Render is used nowhere.
 
----
-
-## Option 1: Automated Blueprint Deployment (`render.yaml`)
-
-1. Push your changes to your GitHub repository.
-2. In the [Render Dashboard](https://dashboard.render.com/), click **New +** and select **Blueprint**.
-3. Connect your GitHub repository: `https://github.com/Kshaurya-07/Video-Media-Knowledge-Extractor`.
-4. Render will parse `render.yaml` and configure two services:
-   - **`vyora-backend`** (Python Web Service)
-   - **`vyora-frontend`** (Static Site)
-5. Under `vyora-backend`, enter your **`GEMINI_API_KEY`**.
-6. Click **Apply**. Render will build and deploy both services automatically with environment linkages configured.
+Live site: https://vyora-6cis.vercel.app
 
 ---
 
-## Option 2: Manual Dashboard Deployment
+## Project
 
-### 1. Backend Web Service (`vyora-backend`)
-- **Service Type**: Web Service
-- **Environment**: Python
-- **Root Directory**: `backend`
-- **Build Command**: `pip install -r requirements.txt`
-- **Start Command**: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-- **Health Check Path**: `/api/health`
-- **Environment Variables**:
-  - `PYTHON_VERSION`: `3.12.0`
-  - `GEMINI_API_KEY`: *(Your Google Gemini API Key)*
-  - `GEMINI_MODEL`: `gemini-2.0-flash`
-  - `MODEL_CACHE_TTL_SECONDS`: `3600`
+- **Vercel project**: `vyora-6cis` (team `kumar-shaurya`)
+- **Source**: GitHub repo `Kshaurya-07/Video-Media-Knowledge-Extractor`, branch `main` — pushes to `main` deploy automatically.
+- **Frontend**: Vite + React, built from the repo root (`npm run build` → `dist/`).
+- **API**: FastAPI as a Python serverless function — entrypoint `api/index.py`
+  re-exports `backend/app/main.py:app`; `vercel.json` routes `/api/*` to it
+  (max duration 300 s) and falls back to `/index.html` for the SPA.
+- **Database**: Supabase Postgres via the transaction pooler
+  (`POSTGRES_URL`, port 6543). The backend creates the tables itself on
+  first run (`init_db()`), and seeds the demo project from
+  `backend/data_cache/demo_presentation.json`.
+- **AI**: Google Gemini. The backend reads `GEMINI_API_KEY` from the
+  environment (Vercel dashboard). Users can also enter their own key in
+  the app's Settings modal.
 
-### 2. Frontend Static Site (`vyora-frontend`)
-- **Service Type**: Static Site
-- **Root Directory**: `frontend`
-- **Build Command**: `npm install && npm run build`
-- **Publish Directory**: `./dist`
-- **Rewrite Rule**:
-  - Source: `/*`
-  - Destination: `/index.html`
-- **Environment Variables**:
-  - `VITE_API_URL`: `https://vyora-backend.onrender.com` *(Replace with your actual backend URL. Can be with or without trailing `/api`; the client normalizes it automatically)*
+## Environment variables (Vercel dashboard, project `vyora-6cis`)
 
----
+| Variable | Value / source |
+|---|---|
+| `GEMINI_API_KEY` | **Set manually in the Vercel dashboard** (Production). Never in the repo. |
+| `GEMINI_MODEL` | `gemini-2.0-flash` (default in code; override here if needed) |
+| `POSTGRES_URL` | Already set by the Supabase integration (pooler URL). The backend also accepts `DATABASE_URL`. |
+| `VITE_API_URL` | Leave **unset** on Vercel — the frontend uses same-origin `/api`. (An old value pointing at Render must be removed.) |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, … | Already set by the Supabase integration; used for Storage (see `MIGRATION.md`). |
 
-## Server API Key vs. User Key Configuration
+## Deploying
 
-1. **Server-Side Key**: When `GEMINI_API_KEY` is set in the Render Web Service environment, the backend automatically detects it and advertises `server_api_key_configured: true`. All visitors immediately see **"Server API Active"** in the top navigation bar and can analyze media without entering a key.
-2. **User-Side Key Override**: Users can optionally configure a personal Google AI Studio key in the Settings modal if they wish to use their own quota.
-3. **Stale Job Auto-Recovery**: If a Render instance restarts during a video extraction, orphaned jobs in the database are automatically marked `FAILED` with a clear message and retry action, preventing jobs from remaining stuck at `QUEUED / 10%`.
+Push to `main`. Vercel builds the frontend and deploys the API function
+automatically. Verify afterwards:
 
----
+- `https://vyora-6cis.vercel.app/api/ready` → `{"status":"ready","database":"connected"}`
+- `https://vyora-6cis.vercel.app/api/config` → `server_api_key_configured: true`
+  (once `GEMINI_API_KEY` is set) and `configured_model: gemini-2.0-flash`
+- `https://vyora-6cis.vercel.app/api/projects` → lists the demo project
 
-## Unified Single-Service Deployment Option
-If you prefer running a single Render Web Service instead of two:
-- **Build Command**: `npm run build && pip install -r backend/requirements.txt`
-- **Start Command**: `uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port $PORT`
-- The FastAPI backend includes automatic SPA fallback mounting that serves `./dist` directly.
+## Local development
+
+```bash
+cd backend
+pip install -r requirements.txt
+export DATABASE_URL='postgresql://...'   # any local Postgres
+uvicorn app.main:app --reload --port 8000
+```
+
+Frontend: `cd frontend && npm install && npm run dev` (uses `/api` proxy
+to the local backend when `VITE_API_URL` is unset; set it to
+`http://localhost:8000` for local dev if needed).
+
+## Migration status
+
+See `MIGRATION.md`. Phase 1 (Postgres DB port + FastAPI on Vercel) is done;
+storage (direct-to-Supabase-Storage uploads) and the stepped pipeline for
+long video jobs are next. Until those land, uploads above 4.5 MB and
+minutes-long processing jobs will not work on the Vercel deployment —
+those paths still need the rework described in `MIGRATION.md`.

@@ -52,12 +52,20 @@ def test_scenario_stale_job_recovery_on_restart():
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("""
-        INSERT OR REPLACE INTO projects (id, user_id, title, description, media_type, filename, file_path, status)
-        VALUES (?, 'default_user', 'Stale Video', 'Testing recovery', 'video', 'stale.mp4', 'uploads/stale.mp4', 'PROCESSING')
+        INSERT INTO projects (id, user_id, title, description, media_type, filename, file_path, status)
+        VALUES (%s, 'default_user', 'Stale Video', 'Testing recovery', 'video', 'stale.mp4', 'uploads/stale.mp4', 'PROCESSING')
+        ON CONFLICT (id) DO UPDATE SET
+            user_id = EXCLUDED.user_id, title = EXCLUDED.title,
+            description = EXCLUDED.description, media_type = EXCLUDED.media_type,
+            filename = EXCLUDED.filename, file_path = EXCLUDED.file_path,
+            status = EXCLUDED.status
         """, (test_proj,))
         cursor.execute("""
-        INSERT OR REPLACE INTO processing_jobs (job_id, project_id, stage, progress_percent, message)
-        VALUES (?, ?, 'QUEUED', 10.0, 'Job was queued before server crashed')
+        INSERT INTO processing_jobs (job_id, project_id, stage, progress_percent, message)
+        VALUES (%s, %s, 'QUEUED', 10.0, 'Job was queued before server crashed')
+        ON CONFLICT (job_id) DO UPDATE SET
+            project_id = EXCLUDED.project_id, stage = EXCLUDED.stage,
+            progress_percent = EXCLUDED.progress_percent, message = EXCLUDED.message
         """, (test_job, test_proj))
         conn.commit()
 
@@ -71,7 +79,7 @@ def test_scenario_stale_job_recovery_on_restart():
     # Verify job stage transitioned to FAILED with clear retry guidance
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT stage, message, error_message FROM processing_jobs WHERE job_id = ?", (test_job,))
+        cursor.execute("SELECT stage, message, error_message FROM processing_jobs WHERE job_id = %s", (test_job,))
         row = cursor.fetchone()
         assert row["stage"] == "FAILED"
         assert "interrupted" in row["message"].lower() or "restart" in row["message"].lower()
@@ -177,10 +185,10 @@ async def test_scenario_gemini_503_failover_recovery():
             return resp
         raise Exception(f"Unexpected model called: {model}")
 
-    with patch("app.services.gemini_extractor.genai.Client") as mock_client_cls, \
-         patch("app.services.gemini_extractor.get_media_path") as mock_get_path, \
-         patch("app.services.gemini_extractor.get_cached_result", return_value=None), \
-         patch("app.services.gemini_extractor.save_cache_result"), \
+    with patch("app.services.gemini_extractor.genai.Client") as mock_client_cls,\
+         patch("app.services.gemini_extractor.get_media_path") as mock_get_path,\
+         patch("app.services.gemini_extractor.get_cached_result", return_value=None),\
+         patch("app.services.gemini_extractor.save_cache_result"),\
          patch("asyncio.sleep", return_value=None):
 
         mock_path = MagicMock(spec=Path)
@@ -275,10 +283,10 @@ async def test_scenario_gemini_404_immediate_failover():
             return resp
         raise Exception(f"Unexpected model: {model}")
 
-    with patch("app.services.gemini_extractor.genai.Client") as mock_client_cls, \
-         patch("app.services.gemini_extractor.get_media_path") as mock_get_path, \
-         patch("app.services.gemini_extractor.get_cached_result", return_value=None), \
-         patch("app.services.gemini_extractor.save_cache_result"), \
+    with patch("app.services.gemini_extractor.genai.Client") as mock_client_cls,\
+         patch("app.services.gemini_extractor.get_media_path") as mock_get_path,\
+         patch("app.services.gemini_extractor.get_cached_result", return_value=None),\
+         patch("app.services.gemini_extractor.save_cache_result"),\
          patch("asyncio.sleep", return_value=None):
 
         mock_path = MagicMock(spec=Path)

@@ -8,15 +8,29 @@ load_dotenv(BASE_DIR / ".env")
 # Model configuration
 DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
 
-# Upload and storage directories
-UPLOAD_DIR = BASE_DIR / "uploads"
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+# Upload and storage directories.
+# On Vercel the function filesystem is read-only except /tmp, so uploads go
+# to /tmp there (ephemeral, per-invocation). Locally they stay under backend/.
+if os.environ.get("VERCEL") == "1":
+    UPLOAD_DIR = Path("/tmp") / "vyora-uploads"
+else:
+    UPLOAD_DIR = BASE_DIR / "uploads"
+try:
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+except OSError:
+    pass  # read-only filesystem (e.g. Vercel bundle); uploads are /tmp there
 
 SAMPLES_DIR = BASE_DIR / "samples"
-SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
+try:
+    SAMPLES_DIR.mkdir(parents=True, exist_ok=True)
+except OSError:
+    pass  # bundled read-only files; directory already exists in the bundle
 
 DATA_CACHE_DIR = BASE_DIR / "data_cache"
-DATA_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+try:
+    DATA_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+except OSError:
+    pass  # bundled read-only files; directory already exists in the bundle
 
 def get_api_key(explicit_key: str | None = None) -> str | None:
     if explicit_key and explicit_key.strip():

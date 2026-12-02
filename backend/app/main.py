@@ -240,7 +240,9 @@ async def health_check():
 async def readiness_check():
     try:
         with get_db() as db:
-            db.execute("SELECT 1").fetchone()
+            cursor = db.cursor()
+            cursor.execute("SELECT 1")
+            cursor.fetchone()
         return {"status": "ready", "database": "connected"}
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"Database not ready: {str(e)}")
@@ -293,7 +295,7 @@ async def list_projects(user_id: str = "default_user"):
 async def get_project_details(project_id: str):
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM projects WHERE id = ?", (project_id,))
+        cursor.execute("SELECT * FROM projects WHERE id = %s", (project_id,))
         proj = cursor.fetchone()
         if not proj:
             # Fallback to cached JSON if present
@@ -303,7 +305,7 @@ async def get_project_details(project_id: str):
             raise HTTPException(status_code=404, detail="Project not found")
 
         # Summary
-        cursor.execute("SELECT * FROM summaries WHERE project_id = ?", (project_id,))
+        cursor.execute("SELECT * FROM summaries WHERE project_id = %s", (project_id,))
         summary_row = cursor.fetchone()
         overview = summary_row["overview"] if summary_row else proj["description"] or ""
         executive_summary = summary_row["executive_summary"] if summary_row else ""
@@ -312,7 +314,7 @@ async def get_project_details(project_id: str):
         sentiment_and_tone = json.loads(summary_row["sentiment_and_tone"]) if summary_row and summary_row["sentiment_and_tone"] else {}
 
         # Chapters
-        cursor.execute("SELECT * FROM chapters WHERE project_id = ? ORDER BY start_time ASC", (project_id,))
+        cursor.execute("SELECT * FROM chapters WHERE project_id = %s ORDER BY start_time ASC", (project_id,))
         chapters = []
         for c in cursor.fetchall():
             chapters.append({
@@ -326,7 +328,7 @@ async def get_project_details(project_id: str):
             })
 
         # Transcript
-        cursor.execute("SELECT * FROM transcript_segments WHERE project_id = ? ORDER BY start_time ASC", (project_id,))
+        cursor.execute("SELECT * FROM transcript_segments WHERE project_id = %s ORDER BY start_time ASC", (project_id,))
         transcript = []
         for t in cursor.fetchall():
             transcript.append({
@@ -339,7 +341,7 @@ async def get_project_details(project_id: str):
             })
 
         # Visual Scenes
-        cursor.execute("SELECT * FROM visual_scenes WHERE project_id = ? ORDER BY start_time ASC", (project_id,))
+        cursor.execute("SELECT * FROM visual_scenes WHERE project_id = %s ORDER BY start_time ASC", (project_id,))
         visual_scenes = []
         for v in cursor.fetchall():
             visual_scenes.append({
@@ -353,7 +355,7 @@ async def get_project_details(project_id: str):
             })
 
         # Entities
-        cursor.execute("SELECT * FROM entities WHERE project_id = ?", (project_id,))
+        cursor.execute("SELECT * FROM entities WHERE project_id = %s", (project_id,))
         entities = []
         for e in cursor.fetchall():
             entities.append({
@@ -390,11 +392,11 @@ async def delete_project(project_id: str):
     file_path = None
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT file_path FROM projects WHERE id = ?", (project_id,))
+        cursor.execute("SELECT file_path FROM projects WHERE id = %s", (project_id,))
         row = cursor.fetchone()
         if row:
             file_path = row["file_path"]
-        cursor.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+        cursor.execute("DELETE FROM projects WHERE id = %s", (project_id,))
         conn.commit()
     # With PRAGMA foreign_keys=ON (see database.get_db), deleting the project
     # now cascades to its chapters, transcripts, notes, bookmarks, etc.
@@ -420,7 +422,7 @@ async def search_transcript(project_id: str, q: str = Query(..., min_length=1)):
         search_pattern = f"%{q}%"
         cursor.execute("""
         SELECT * FROM transcript_segments
-        WHERE project_id = ? AND text LIKE ?
+        WHERE project_id = %s AND text LIKE %s
         ORDER BY start_time ASC
         LIMIT 50
         """, (project_id, search_pattern))
@@ -441,7 +443,7 @@ async def search_transcript(project_id: str, q: str = Query(..., min_length=1)):
 async def get_notes(project_id: str):
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM notes WHERE project_id = ? ORDER BY created_at DESC", (project_id,))
+        cursor.execute("SELECT * FROM notes WHERE project_id = %s ORDER BY created_at DESC", (project_id,))
         return [dict(r) for r in cursor.fetchall()]
 
 @app.post("/api/projects/{project_id}/notes")
@@ -453,7 +455,7 @@ async def create_note(project_id: str, req: NoteCreateRequest, user_id: str = "d
         cursor = conn.cursor()
         cursor.execute("""
         INSERT INTO notes (id, project_id, user_id, timestamp_seconds, timestamp_formatted, title, content)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
         """, (note_id, project_id, user_id, ts_sec, ts_fmt, req.title, req.content))
         conn.commit()
     return {"id": note_id, "project_id": project_id, "title": req.title, "content": req.content, "timestamp_formatted": ts_fmt}
@@ -462,7 +464,7 @@ async def create_note(project_id: str, req: NoteCreateRequest, user_id: str = "d
 async def delete_note(note_id: str):
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM notes WHERE id = ?", (note_id,))
+        cursor.execute("DELETE FROM notes WHERE id = %s", (note_id,))
         conn.commit()
     return {"success": True}
 
@@ -471,7 +473,7 @@ async def delete_note(note_id: str):
 async def get_bookmarks(project_id: str):
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM bookmarks WHERE project_id = ? ORDER BY timestamp_seconds ASC", (project_id,))
+        cursor.execute("SELECT * FROM bookmarks WHERE project_id = %s ORDER BY timestamp_seconds ASC", (project_id,))
         return [dict(r) for r in cursor.fetchall()]
 
 @app.post("/api/projects/{project_id}/bookmarks")
@@ -481,7 +483,7 @@ async def create_bookmark(project_id: str, req: BookmarkCreateRequest, user_id: 
         cursor = conn.cursor()
         cursor.execute("""
         INSERT INTO bookmarks (id, project_id, user_id, timestamp_seconds, timestamp_formatted, label)
-        VALUES (?, ?, ?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s, %s, %s)
         """, (bm_id, project_id, user_id, req.timestamp_seconds, req.timestamp_formatted, req.label))
         conn.commit()
     return {"id": bm_id, "project_id": project_id, "timestamp_seconds": req.timestamp_seconds, "timestamp_formatted": req.timestamp_formatted, "label": req.label}
@@ -490,7 +492,7 @@ async def create_bookmark(project_id: str, req: BookmarkCreateRequest, user_id: 
 async def delete_bookmark(bookmark_id: str):
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM bookmarks WHERE id = ?", (bookmark_id,))
+        cursor.execute("DELETE FROM bookmarks WHERE id = %s", (bookmark_id,))
         conn.commit()
     return {"success": True}
 
@@ -508,7 +510,7 @@ async def get_knowledge_graph(project_id: Optional[str] = None):
         query = "SELECT id, title, media_type FROM projects WHERE status = 'COMPLETED'"
         params = ()
         if project_id:
-            query += " AND id = ?"
+            query += " AND id = %s"
             params = (project_id,)
         cursor.execute(query, params)
         projs = cursor.fetchall()
@@ -523,7 +525,7 @@ async def get_knowledge_graph(project_id: Optional[str] = None):
             })
 
             # Fetch chapters
-            cursor.execute("SELECT id, title, start_time_formatted FROM chapters WHERE project_id = ?", (pid,))
+            cursor.execute("SELECT id, title, start_time_formatted FROM chapters WHERE project_id = %s", (pid,))
             for ch in cursor.fetchall():
                 chid = f"ch_{ch['id']}"
                 nodes.append({
@@ -536,7 +538,7 @@ async def get_knowledge_graph(project_id: Optional[str] = None):
                 links.append({"source": pid, "target": chid})
 
             # Fetch entities
-            cursor.execute("SELECT id, name, category, timestamps FROM entities WHERE project_id = ? LIMIT 8", (pid,))
+            cursor.execute("SELECT id, name, category, timestamps FROM entities WHERE project_id = %s LIMIT 8", (pid,))
             for ent in cursor.fetchall():
                 entid = f"ent_{ent['id']}"
                 ts = json.loads(ent["timestamps"])[0] if ent["timestamps"] and json.loads(ent["timestamps"]) else None
@@ -575,13 +577,13 @@ async def upload_media(file: UploadFile = File(...)):
         details={"filename": orig_name}
     )
 
-    # Render Free Tier ephemeral disk guard: clean old files before receiving new upload
+    # Ephemeral disk guard: clean old files before receiving new upload
     cleanup_old_uploads(max_age_hours=2.0, max_dir_size_mb=200)
 
     file_size = 0
     try:
         with open(save_path, "wb") as buffer:
-            # 64KB chunks to keep memory footprint minimal on Render Free Tier (512MB RAM)
+            # 64KB chunks to keep memory footprint minimal on low-memory hosts
             while chunk := await file.read(64 * 1024):
                 file_size += len(chunk)
                 if file_size > MAX_MEDIA_FILE_SIZE_BYTES:
@@ -618,7 +620,7 @@ async def upload_media(file: UploadFile = File(...)):
         cursor = conn.cursor()
         cursor.execute("""
         INSERT INTO projects (id, user_id, title, description, media_type, filename, file_path, duration_seconds, duration_formatted, status)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """, (
             file_id,
             "default_user",
@@ -679,7 +681,7 @@ async def start_processing(
     # Verify that media project exists in database
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM projects WHERE id = ?", (file_id,))
+        cursor.execute("SELECT * FROM projects WHERE id = %s", (file_id,))
         proj = cursor.fetchone()
         if not proj:
             raise HTTPException(status_code=404, detail=f"Media project '{file_id}' not found.")
@@ -702,9 +704,9 @@ async def start_processing(
         cursor = conn.cursor()
         cursor.execute("""
         INSERT INTO processing_jobs (job_id, project_id, stage, progress_percent, message, correlation_id)
-        VALUES (?, ?, ?, ?, ?, ?)
+        VALUES (%s, %s, %s, %s, %s, %s)
         """, (job_id, file_id, "QUEUED", 5.0, "Job queued in VYORA background queue...", correlation_id))
-        cursor.execute("UPDATE projects SET status = 'PROCESSING' WHERE id = ?", (file_id,))
+        cursor.execute("UPDATE projects SET status = 'PROCESSING' WHERE id = %s", (file_id,))
         conn.commit()
 
     import time
@@ -780,7 +782,7 @@ async def get_job_status(job_id: str):
 
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM processing_jobs WHERE job_id = ?", (job_id,))
+        cursor.execute("SELECT * FROM processing_jobs WHERE job_id = %s", (job_id,))
         row = cursor.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Job not found")
@@ -794,7 +796,7 @@ async def get_job_status(job_id: str):
                     message = 'Processing stopped unexpectedly (server restart). Ready to retry.',
                     error_message = 'Job interrupted by server restart. Please retry.',
                     updated_at = CURRENT_TIMESTAMP
-                WHERE job_id = ?
+                WHERE job_id = %s
             """, (job_id,))
             conn.commit()
             job_data["stage"] = "FAILED"
@@ -843,13 +845,13 @@ async def chat_with_media(
             ai_msg_id = str(uuid.uuid4())[:8]
             cursor.execute("""
             INSERT INTO chat_messages (id, project_id, user_id, role, content, citations)
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s)
             """, (user_msg_id, req.file_id, "default_user", "user", req.message, "[]"))
 
             citations_json = json.dumps([c.model_dump() for c in response.citations])
             cursor.execute("""
             INSERT INTO chat_messages (id, project_id, user_id, role, content, citations)
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s, %s)
             """, (ai_msg_id, req.file_id, "default_user", "assistant", response.answer, citations_json))
             conn.commit()
     except Exception:
@@ -867,7 +869,7 @@ async def generate_project_quiz(
     """Generate (or regenerate) a revision quiz for a processed project."""
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT id, status FROM projects WHERE id = ?", (project_id,))
+        cursor.execute("SELECT id, status FROM projects WHERE id = %s", (project_id,))
         row = cursor.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Project not found")
@@ -906,7 +908,7 @@ async def stream_media(file_id: str, request: Request):
         # If local media not found on disk, check if it's a remote URL/YouTube project
         with get_db() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT source_url FROM projects WHERE id = ?", (file_id,))
+            cursor.execute("SELECT source_url FROM projects WHERE id = %s", (file_id,))
             row = cursor.fetchone()
             if row and row["source_url"]:
                 from fastapi.responses import RedirectResponse

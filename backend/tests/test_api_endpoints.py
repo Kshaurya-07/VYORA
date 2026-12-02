@@ -77,7 +77,7 @@ def test_system_model_status_endpoint_verified():
     mock_model.supported_actions = ["generateContent"]
     mock_model.input_token_limit = 1048576
 
-    with patch("app.services.model_discovery_service.get_api_key", return_value="mock_key_xyz"), \
+    with patch("app.services.model_discovery_service.get_api_key", return_value="mock_key_xyz"),\
          patch("app.services.model_discovery_service.genai.Client") as mock_client_cls:
         mock_instance = MagicMock()
         mock_client_cls.return_value = mock_instance
@@ -126,8 +126,12 @@ def test_start_processing_prevents_duplicate():
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("""
-            INSERT OR REPLACE INTO projects (id, user_id, title, media_type, filename, file_path, status)
-            VALUES (?, 'user', 'Dup Test', 'video', 'dup.mp4', 'uploads/dup.mp4', 'PROCESSING')
+            INSERT INTO projects (id, user_id, title, media_type, filename, file_path, status)
+            VALUES (%s, 'user', 'Dup Test', 'video', 'dup.mp4', 'uploads/dup.mp4', 'PROCESSING')
+            ON CONFLICT (id) DO UPDATE SET
+                user_id = EXCLUDED.user_id, title = EXCLUDED.title,
+                media_type = EXCLUDED.media_type, filename = EXCLUDED.filename,
+                file_path = EXCLUDED.file_path, status = EXCLUDED.status
         """, (project_id,))
         conn.commit()
 
@@ -210,12 +214,19 @@ def test_stale_abandoned_job_recovery():
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("""
-            INSERT OR REPLACE INTO projects (id, user_id, title, media_type, filename, file_path, status)
-            VALUES (?, 'user', 'Orphaned', 'video', 'orphaned.mp4', 'uploads/orphaned.mp4', 'PROCESSING')
+            INSERT INTO projects (id, user_id, title, media_type, filename, file_path, status)
+            VALUES (%s, 'user', 'Orphaned', 'video', 'orphaned.mp4', 'uploads/orphaned.mp4', 'PROCESSING')
+            ON CONFLICT (id) DO UPDATE SET
+                user_id = EXCLUDED.user_id, title = EXCLUDED.title,
+                media_type = EXCLUDED.media_type, filename = EXCLUDED.filename,
+                file_path = EXCLUDED.file_path, status = EXCLUDED.status
         """, (project_id,))
         cursor.execute("""
-            INSERT OR REPLACE INTO processing_jobs (job_id, project_id, stage, progress_percent, message)
-            VALUES (?, ?, 'QUEUED', 10.0, 'Old stalled job')
+            INSERT INTO processing_jobs (job_id, project_id, stage, progress_percent, message)
+            VALUES (%s, %s, 'QUEUED', 10.0, 'Old stalled job')
+            ON CONFLICT (job_id) DO UPDATE SET
+                project_id = EXCLUDED.project_id, stage = EXCLUDED.stage,
+                progress_percent = EXCLUDED.progress_percent, message = EXCLUDED.message
         """, (orphaned_id, project_id))
         conn.commit()
 
@@ -244,16 +255,16 @@ def test_delete_project_removes_children_and_uploaded_file():
         cursor = conn.cursor()
         cursor.execute(
             "INSERT INTO projects (id, user_id, title, media_type, filename, file_path, status)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            " VALUES (%s, %s, %s, %s, %s, %s, %s)",
             (project_id, "default_user", "Delete me", "video", "delete.mp4", str(upload_file), "COMPLETED"),
         )
         cursor.execute(
             "INSERT INTO chapters (project_id, start_time, start_time_formatted, end_time, end_time_formatted, title)"
-            " VALUES (?, 0, '00:00', 10, '00:10', 'Intro')",
+            " VALUES (%s, 0, '00:00', 10, '00:10', 'Intro')",
             (project_id,),
         )
         cursor.execute(
-            "INSERT INTO notes (id, project_id, user_id, title, content) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO notes (id, project_id, user_id, title, content) VALUES (%s, %s, %s, %s, %s)",
             ("note_del_test", project_id, "default_user", "t", "c"),
         )
         conn.commit()
@@ -265,11 +276,11 @@ def test_delete_project_removes_children_and_uploaded_file():
 
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM projects WHERE id = ?", (project_id,))
+        cursor.execute("SELECT * FROM projects WHERE id = %s", (project_id,))
         assert cursor.fetchone() is None
-        cursor.execute("SELECT * FROM chapters WHERE project_id = ?", (project_id,))
+        cursor.execute("SELECT * FROM chapters WHERE project_id = %s", (project_id,))
         assert cursor.fetchone() is None
-        cursor.execute("SELECT * FROM notes WHERE project_id = ?", (project_id,))
+        cursor.execute("SELECT * FROM notes WHERE project_id = %s", (project_id,))
         assert cursor.fetchone() is None
 
 
