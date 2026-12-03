@@ -254,7 +254,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             currentTime={currentTime}
             duration={analysis.duration_seconds}
             onSelectChapter={handleSeek}
-            className="w-full h-28"
+            className="w-full h-80"
           />
 
           {/* Underlined Text Tabs Header */}

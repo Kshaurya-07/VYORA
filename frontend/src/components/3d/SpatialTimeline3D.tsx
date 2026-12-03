@@ -15,7 +15,7 @@ export const SpatialTimeline3D: React.FC<SpatialTimeline3DProps> = ({
   currentTime,
   duration,
   onSelectChapter,
-  className = 'w-full h-36',
+  className = 'w-full h-80',
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [hoveredChapter, setHoveredChapter] = useState<{ title: string; time: string; x: number; y: number } | null>(null);
@@ -28,7 +28,7 @@ export const SpatialTimeline3D: React.FC<SpatialTimeline3DProps> = ({
     let animId: number;
 
     const width = container.clientWidth || 600;
-    const height = container.clientHeight || 140;
+    const height = container.clientHeight || 320;
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(35, width / height, 0.1, 100);
@@ -56,7 +56,7 @@ export const SpatialTimeline3D: React.FC<SpatialTimeline3DProps> = ({
       curvePoints.push(new THREE.Vector3(x, y, z));
     }
     const curve = new THREE.CatmullRomCurve3(curvePoints);
-    const pathGeom = new THREE.TubeGeometry(curve, 64, 0.012, 8, false);
+    const pathGeom = new THREE.TubeGeometry(curve, 64, 0.02, 8, false);
     const pathMat = new THREE.MeshBasicMaterial({
       color: 0xd4d4d4,
       transparent: true,
@@ -67,7 +67,7 @@ export const SpatialTimeline3D: React.FC<SpatialTimeline3DProps> = ({
 
     // Chapter Nodes
     const chapterMeshes: THREE.Mesh[] = [];
-    const chapterGeom = new THREE.SphereGeometry(0.09, 16, 16);
+    const chapterGeom = new THREE.SphereGeometry(0.14, 16, 16);
 
     chapters.forEach((ch, idx) => {
       const frac = duration > 0 ? ch.start_time / duration : idx / (chapters.length - 1 || 1);
