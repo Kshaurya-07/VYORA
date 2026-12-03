@@ -26,9 +26,43 @@ def _get_dsn() -> str:
     return dsn
 
 
+def _get_conn_kwargs() -> Optional[dict]:
+    """Keyword-argument connection params, from the individual POSTGRES_* vars.
+
+    Preferred on Vercel: passing the password as a keyword argument avoids
+    URI-parsing the Supabase connection URL, whose password may contain
+    characters (e.g. '?', '&', '#') that break psycopg2's DSN parser
+    ("invalid URI query parameter"). Uses the direct host (port 5432).
+    POSTGRES_PORT overrides the port (used by the local test suite).
+    """
+    host = os.environ.get("POSTGRES_HOST")
+    user = os.environ.get("POSTGRES_USER")
+    password = os.environ.get("POSTGRES_PASSWORD")
+    dbname = os.environ.get("POSTGRES_DATABASE")
+    if host and user and password and dbname:
+        try:
+            port = int(os.environ.get("POSTGRES_PORT", "5432"))
+        except ValueError:
+            port = 5432
+        return {
+            "host": host,
+            "port": port,
+            "dbname": dbname,
+            "user": user,
+            "password": password,
+        }
+    return None
+
+
 @contextmanager
 def get_db():
-    conn = psycopg2.connect(_get_dsn(), connect_timeout=15, cursor_factory=RealDictCursor)
+    kwargs = _get_conn_kwargs()
+    if kwargs is not None:
+        conn = psycopg2.connect(
+            connect_timeout=15, cursor_factory=RealDictCursor, **kwargs
+        )
+    else:
+        conn = psycopg2.connect(_get_dsn(), connect_timeout=15, cursor_factory=RealDictCursor)
     try:
         yield conn
     except Exception:
