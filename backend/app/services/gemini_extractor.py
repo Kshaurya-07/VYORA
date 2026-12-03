@@ -1146,11 +1146,12 @@ async def extract_media_knowledge(
     chapters_sys_instruction = (
         "You are an expert Video Segmentation specialist for VYORA AI.\n"
         "Your task is to identify the logical, chronological chapters throughout the media.\n"
-        "Each chapter must have start_time, end_time, title, summary, and 2-4 key moments."
+        "Return at most 10 chapters. Each chapter must have start_time, end_time, title, a one-sentence summary, and 1-2 key moments."
     )
     chapters_prompt = (
         f"Analyze the chronological structure of '{media_display_name}'.\n"
-        "Generate a chronological list of distinct, non-overlapping chapters covering the entire duration from 00:00 to the end.\n"
+        "Generate a chronological list of at most 10 distinct, non-overlapping chapters covering the entire duration from 00:00 to the end.\n"
+        "Keep each chapter summary to one short sentence and give only 1-2 key moments per chapter.\n"
         "Ensure all start_time and end_time values are strictly non-negative numbers and formatted correctly as MM:SS."
     )
     chapters_res: MediaChaptersExtraction = await _run_stage_with_recovery(
@@ -1161,7 +1162,7 @@ async def extract_media_knowledge(
         progress_start=76.0,
         progress_end=84.0,
         progress_label="Synthesizing chronological chapters & key moments",
-        max_tokens=4096,
+        max_tokens=2048,
     )
 
     # -------------------------------------------------------------
@@ -1170,7 +1171,7 @@ async def extract_media_knowledge(
     scenes_sys_instruction = (
         "You are an expert Multimodal Knowledge Extractor for VYORA AI.\n"
         "Your task is to extract timestamped dialogue segments, visual scene descriptions with OCR text, and key entities.\n"
-        "Group spoken dialogue into meaningful segment chunks (approx 15-45 seconds per segment).\n"
+        "Group spoken dialogue into meaningful segment chunks (approx 60-120 seconds per segment) to keep the scan fast.\n"
         "For videos, describe visible slides, code, diagrams, or presentations.\n"
         "For audio-only, describe audio cues and tone phases."
     )
@@ -1189,7 +1190,7 @@ async def extract_media_knowledge(
         progress_start=84.0,
         progress_end=92.0,
         progress_label="Extracting spoken dialogue, visual scenes & entities",
-        max_tokens=8192,
+        max_tokens=4096,
     )
 
     # -------------------------------------------------------------
