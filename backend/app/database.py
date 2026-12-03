@@ -32,14 +32,40 @@ def _get_conn_kwargs() -> Optional[dict]:
     Preferred on Vercel: passing the password as a keyword argument avoids
     URI-parsing the Supabase connection URL, whose password may contain
     characters (e.g. '?', '&', '#') that break psycopg2's DSN parser
-    ("invalid URI query parameter"). Uses the direct host (port 5432).
+    ("invalid URI query parameter"). Uses the Supabase transaction pooler
+    (port 6543, IPv4) because the direct host resolves to an IPv6 address
+    that Vercel functions cannot reach ("Cannot assign requested address").
+    The pooler username is ``postgres.<project-ref>``. Falls back to the
+    direct host (port 5432) when no pooler host is configured.
     POSTGRES_PORT overrides the port (used by the local test suite).
     """
-    host = os.environ.get("POSTGRES_HOST")
-    user = os.environ.get("POSTGRES_USER")
     password = os.environ.get("POSTGRES_PASSWORD")
     dbname = os.environ.get("POSTGRES_DATABASE")
-    if host and user and password and dbname:
+    user = os.environ.get("POSTGRES_USER")
+    if not (password and dbname and user):
+        return None
+    pooler_host = os.environ.get("POSTGRES_POOLER_HOST")
+    if pooler_host:
+        ref = os.environ.get("SUPABASE_PROJECT_REF")
+        if not ref:
+            # Derive the ref from the direct host: db.<ref>.supabase.co
+            direct = os.environ.get("POSTGRES_HOST", "")
+            parts = direct.split(".")
+            ref = parts[1] if len(parts) > 2 and parts[0] == "db" else ""
+        pooler_user = f"{user}.{ref}" if ref and "." not in user else user
+        try:
+            port = int(os.environ.get("POSTGRES_PORT", "6543"))
+        except ValueError:
+            port = 6543
+        return {
+            "host": pooler_host,
+            "port": port,
+            "dbname": dbname,
+            "user": pooler_user,
+            "password": password,
+        }
+    host = os.environ.get("POSTGRES_HOST")
+    if host:
         try:
             port = int(os.environ.get("POSTGRES_PORT", "5432"))
         except ValueError:
