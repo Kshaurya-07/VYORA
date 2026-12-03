@@ -90,11 +90,11 @@ def test_scenario_curated_models_production_ready():
     from app.config import DEFAULT_MODEL
     from app.services.model_discovery_service import CURATED_MULTIMODAL_MODELS, INCOMPATIBLE_NAME_PATTERNS
 
-    assert DEFAULT_MODEL == "gemini-2.0-flash"
+    assert DEFAULT_MODEL == "gemini-3.1-flash-lite"
     assert "gemini-3.8-flash" not in CURATED_MULTIMODAL_MODELS
-    assert "gemini-2.0-flash" in CURATED_MULTIMODAL_MODELS
-    assert "gemini-1.5-flash" in CURATED_MULTIMODAL_MODELS
-    assert "gemini-1.5-pro" in CURATED_MULTIMODAL_MODELS
+    assert "gemini-3.1-flash-lite" in CURATED_MULTIMODAL_MODELS
+    assert "gemini-3.5-flash" in CURATED_MULTIMODAL_MODELS
+    assert "gemini-2.5-pro" in CURATED_MULTIMODAL_MODELS
     assert "gemini-3.8" in INCOMPATIBLE_NAME_PATTERNS
 
 
@@ -113,12 +113,12 @@ async def test_scenario_gemini_503_failover_recovery():
     mock_file.state = types.FileState.ACTIVE
 
     # GenerateContent call sequence:
-    # 1. Overview with gemini-2.0-flash -> raises 503
-    # 2. Overview retry with gemini-2.0-flash -> raises 503
-    # -> Triggers failover to gemini-1.5-flash
-    # 3. Overview with gemini-1.5-flash -> succeeds
-    # 4. Chapters with gemini-1.5-flash -> succeeds
-    # 5. Transcript with gemini-1.5-flash -> succeeds
+    # 1. Overview with gemini-3.1-flash-lite -> raises 503
+    # 2. Overview retry with gemini-3.1-flash-lite -> raises 503
+    # -> Triggers failover to gemini-3.5-flash
+    # 3. Overview with gemini-3.5-flash -> succeeds
+    # 4. Chapters with gemini-3.5-flash -> succeeds
+    # 5. Transcript with gemini-3.5-flash -> succeeds
 
     overview_json = '''{
         "title": "503 Failover Recovery Test",
@@ -171,10 +171,10 @@ async def test_scenario_gemini_503_failover_recovery():
         nonlocal call_count, models_called
         call_count += 1
         models_called.append(model)
-        if model == "gemini-2.0-flash":
+        if model == "gemini-3.1-flash-lite":
             # Simulate Google 503 Overloaded
             raise Exception("503 The model is overloaded. Please try again later.")
-        elif model == "gemini-1.5-flash":
+        elif model == "gemini-3.5-flash":
             resp = MagicMock()
             if len(models_called) <= 3:
                 resp.text = overview_json
@@ -215,12 +215,12 @@ async def test_scenario_gemini_503_failover_recovery():
         )
 
         assert result is not None
-        # Must have fallen back to gemini-1.5-flash
-        assert result.selected_model == "gemini-1.5-flash"
+        # Must have fallen back to gemini-3.5-flash
+        assert result.selected_model == "gemini-3.5-flash"
         assert result.model_selection_mode == "fallback"
         assert len(result.fallback_history) >= 1
-        assert result.fallback_history[0]["from"] == "gemini-2.0-flash"
-        assert result.fallback_history[0]["to"] == "gemini-1.5-flash"
+        assert result.fallback_history[0]["from"] == "gemini-3.1-flash-lite"
+        assert result.fallback_history[0]["to"] == "gemini-3.5-flash"
         # File upload was NOT repeated (uploaded once)
         assert mock_client.files.upload.call_count == 1
         assert "503 The model is overloaded" in result.fallback_history[0]["reason"]
@@ -270,13 +270,13 @@ async def test_scenario_gemini_404_immediate_failover():
     def mock_generate_content(model, contents, config=None):
         nonlocal models_called
         models_called.append(model)
-        if model == "gemini-2.0-flash":
-            raise Exception("404 models/gemini-2.0-flash is not found for project")
-        elif model == "gemini-1.5-flash":
+        if model == "gemini-3.1-flash-lite":
+            raise Exception("404 models/gemini-3.1-flash-lite is not found for project")
+        elif model == "gemini-3.5-flash":
             resp = MagicMock()
-            if len([m for m in models_called if m == "gemini-1.5-flash"]) == 1:
+            if len([m for m in models_called if m == "gemini-3.5-flash"]) == 1:
                 resp.text = overview_json
-            elif len([m for m in models_called if m == "gemini-1.5-flash"]) == 2:
+            elif len([m for m in models_called if m == "gemini-3.5-flash"]) == 2:
                 resp.text = chapters_json
             else:
                 resp.text = transcript_json
@@ -308,10 +308,10 @@ async def test_scenario_gemini_404_immediate_failover():
         )
 
         assert result is not None
-        assert result.selected_model == "gemini-1.5-flash"
+        assert result.selected_model == "gemini-3.5-flash"
         assert result.model_selection_mode == "fallback"
         assert len(result.fallback_history) >= 1
-        assert result.fallback_history[0]["from"] == "gemini-2.0-flash"
-        assert result.fallback_history[0]["to"] == "gemini-1.5-flash"
-        # Since 404 is an immediate failover, gemini-2.0-flash was called only ONCE before failing over
-        assert models_called.count("gemini-2.0-flash") == 1
+        assert result.fallback_history[0]["from"] == "gemini-3.1-flash-lite"
+        assert result.fallback_history[0]["to"] == "gemini-3.5-flash"
+        # Since 404 is an immediate failover, gemini-3.1-flash-lite was called only ONCE before failing over
+        assert models_called.count("gemini-3.1-flash-lite") == 1

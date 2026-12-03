@@ -62,7 +62,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       id: 'welcome',
       role: 'assistant',
       content:
-        'I have analyzed this recording with Gemini 2.0 Flash. You can ask any question about the methodology, arguments, slides, or statements, and I will cite exact timestamps.',
+        'I have analyzed this recording with Gemini 3.1 Flash Lite. You can ask any question about the methodology, arguments, slides, or statements, and I will cite exact timestamps.',
       timestamp: '00:00',
     },
   ]);

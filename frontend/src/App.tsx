@@ -181,7 +181,7 @@ export const App: React.FC = () => {
     transcript: [
       { start_time: 2, end_time: 18, start_time_formatted: '00:02', end_time_formatted: '00:18', speaker: 'Dr. Sarah Chen', text: 'Welcome everyone. Today we are discussing the fundamental mechanics of native multimodal perception in frontier foundation models.' },
       { start_time: 19, end_time: 45, start_time_formatted: '00:19', end_time_formatted: '00:45', speaker: 'Dr. Sarah Chen', text: 'In traditional video extraction systems, you had three disconnected pipelines: speech-to-text, visual frame OCR, and downstream text summarization.' },
-      { start_time: 46, end_time: 98, start_time_formatted: '00:46', end_time_formatted: '01:38', speaker: 'Dr. Sarah Chen', text: 'With Gemini 2.0 Flash, video frames and audio waveforms are projected directly into the transformer latent space, preserving rich temporal context.' },
+      { start_time: 46, end_time: 98, start_time_formatted: '00:46', end_time_formatted: '01:38', speaker: 'Dr. Sarah Chen', text: 'With Gemini 3.1 Flash Lite, video frames and audio waveforms are projected directly into the transformer latent space, preserving rich temporal context.' },
       { start_time: 115, end_time: 165, start_time_formatted: '01:55', end_time_formatted: '02:45', speaker: 'Marcus Vance', text: 'How does the model maintain synchronization between rapid visual slide transitions and speaker intonation?' },
       { start_time: 166, end_time: 220, start_time_formatted: '02:46', end_time_formatted: '03:40', speaker: 'Dr. Sarah Chen', text: 'Cross-attention masks interleave time-coded visual tokens with continuous audio embeddings, allowing exact millisecond grounding.' },
       { start_time: 396, end_time: 440, start_time_formatted: '06:36', end_time_formatted: '07:20', speaker: 'Dr. Sarah Chen', text: 'This guarantees that when the system cites a timestamp, the user can verify the claim directly against the source visual frame.' }
@@ -196,7 +196,7 @@ export const App: React.FC = () => {
       { task: 'Validate grounded timestamp citations with confidence score thresholding', context: 'Evaluation Harness', timestamp: '07:25' }
     ],
     entities: [
-      { name: 'Gemini 2.0 Flash', category: 'Technology', description: 'Frontier native multimodal foundational model', mentions_count: 18, timestamps: ['00:46', '02:46', '06:36'] },
+      { name: 'Gemini 3.1 Flash Lite', category: 'Technology', description: 'Frontier native multimodal foundational model', mentions_count: 18, timestamps: ['00:46', '02:46', '06:36'] },
       { name: 'Temporal Cross-Attention', category: 'Methodology', description: 'Mechanism for aligning video frames with spoken audio tokens', mentions_count: 12, timestamps: ['01:02', '02:30', '03:45'] },
       { name: 'Dr. Sarah Chen', category: 'Speaker', description: 'Principal AI Systems Researcher', mentions_count: 8, timestamps: ['00:02', '01:55', '06:36'] },
       { name: 'Multimodal Latent Space', category: 'Concept', description: 'Unified projection embedding representation for audio and visual tokens', mentions_count: 9, timestamps: ['00:46', '04:50', '07:10'] }
@@ -438,9 +438,9 @@ export const App: React.FC = () => {
                       {connectionState === 'offline' || modelStatus?.status === 'offline'
                         ? 'API Offline'
                         : serverKeyConfigured
-                        ? `Server Key Active · ${modelStatus?.display_model || systemConfig?.display_model || 'Gemini 2.0 Flash'}`
+                        ? `Server Key Active · ${modelStatus?.display_model || systemConfig?.display_model || 'Gemini 3.1 Flash Lite'}`
                         : hasApiKey
-                        ? `User Key Active · ${modelStatus?.display_model || systemConfig?.display_model || 'Gemini 2.0 Flash'}`
+                        ? `User Key Active · ${modelStatus?.display_model || systemConfig?.display_model || 'Gemini 3.1 Flash Lite'}`
                         : 'Configure API Key'}
                     </span>
                     {connectionState === 'offline' || modelStatus?.status === 'offline' ? (

@@ -111,7 +111,7 @@ export const ImportPage: React.FC<ImportPageProps> = ({
     setStatusMessage('Checking backend service readiness...');
     setTerminalLogs([
       { time: '00:01', text: 'Initializing VYORA background execution worker...' },
-      { time: '00:02', text: 'Resolving multimodal attention engine (Gemini 2.0 Flash)...' },
+      { time: '00:02', text: 'Resolving multimodal attention engine (Gemini 3.1 Flash Lite)...' },
     ]);
 
     try {
@@ -333,7 +333,7 @@ export const ImportPage: React.FC<ImportPageProps> = ({
               <span className="text-xs font-mono text-neutral-500">
                 AI Model Engine:{' '}
                 <span className="text-neutral-950 font-semibold">
-                  {systemConfig?.display_model || 'Gemini 2.0 Flash'}
+                  {systemConfig?.display_model || 'Gemini 3.1 Flash Lite'}
                 </span>
               </span>
 
@@ -393,7 +393,7 @@ export const ImportPage: React.FC<ImportPageProps> = ({
             <div className="bg-[#050505] border border-neutral-800 rounded-sm p-3.5 space-y-1.5 text-[11px] text-neutral-400 max-h-40 overflow-y-auto">
               <div className="text-[10px] text-neutral-600 pb-1 border-b border-neutral-900 flex justify-between">
                 <span>SYSTEM LOG STREAM</span>
-                <span>{systemConfig?.display_model || 'Gemini 2.0 Flash'}</span>
+                <span>{systemConfig?.display_model || 'Gemini 3.1 Flash Lite'}</span>
               </div>
               {terminalLogs.map((log, i) => (
                 <div key={i} className="flex items-start gap-2.5 font-mono">

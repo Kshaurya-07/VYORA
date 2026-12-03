@@ -93,7 +93,7 @@ export const ModelStatusModal: React.FC<ModelStatusModalProps> = ({
                   Active selected model
                 </span>
                 <div className="text-base font-bold text-neutral-950 mt-0.5 flex items-center gap-2">
-                  <span>{modelStatus?.display_model || 'Gemini 2.0 Flash'}</span>
+                  <span>{modelStatus?.display_model || 'Gemini 3.1 Flash Lite'}</span>
                   {isConnected ? (
                     <CheckCircle className="w-4 h-4 text-emerald-600" />
                   ) : (
@@ -101,7 +101,7 @@ export const ModelStatusModal: React.FC<ModelStatusModalProps> = ({
                   )}
                 </div>
                 <span className="text-xs font-mono text-neutral-600">
-                  {modelStatus?.selected_model || modelStatus?.configured_model || 'gemini-2.0-flash'}
+                  {modelStatus?.selected_model || modelStatus?.configured_model || 'gemini-3.1-flash-lite'}
                 </span>
               </div>
 

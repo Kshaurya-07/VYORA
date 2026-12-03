@@ -45,7 +45,7 @@ def test_assess_model_compatibility_filters_incompatible():
     assert "incompatible" in reason.lower()
 
     # 4. Valid 2.0 Flash model (Top priority tier 1000)
-    is_compat, reason, score = assess_model_compatibility("gemini-2.0-flash", ["generateContent"], 1048576, set())
+    is_compat, reason, score = assess_model_compatibility("gemini-3.1-flash-lite", ["generateContent"], 1048576, set())
     assert is_compat
     assert score == 1000
 
@@ -66,7 +66,7 @@ def test_model_discovery_pagination():
         MockModelItem("models/text-embedding-004", ["embedContent"]),
     ]
     page_2 = [
-        MockModelItem("models/gemini-2.0-flash", ["generateContent"]),
+        MockModelItem("models/gemini-3.1-flash-lite", ["generateContent"]),
         MockModelItem("models/imagen-3.0", ["generateImages"]),
     ]
 
@@ -78,15 +78,15 @@ def test_model_discovery_pagination():
     assert entry.status == "connected"
     assert len(entry.discovered_models) == 4
     assert len(entry.compatible_models) == 2
-    # Gemini 2.0 Flash scored highest (1000 vs 900), so it must be selected
-    assert entry.selected_model == "gemini-2.0-flash"
+    # Gemini 3.1 Flash Lite scored highest (1000 vs 900), so it must be selected
+    assert entry.selected_model == "gemini-3.1-flash-lite"
     assert entry.selection_mode == "automatic"
 
 def test_model_discovery_caching_and_ttl():
     """Verify cache prevents redundant API calls and refreshes when invalidated."""
     mock_client = MagicMock()
     mock_client.models.list.return_value = [
-        MockModelItem("models/gemini-2.0-flash", ["generateContent"]),
+        MockModelItem("models/gemini-3.1-flash-lite", ["generateContent"]),
     ]
 
     test_key = "cache_test_key_123"
@@ -109,21 +109,21 @@ def test_blacklist_failed_model_fallback():
     """Verify blacklisting a failing model evicts it and falls back to next best candidate."""
     mock_client = MagicMock()
     mock_client.models.list.return_value = [
-        MockModelItem("models/gemini-2.0-flash", ["generateContent"]),
+        MockModelItem("models/gemini-3.1-flash-lite", ["generateContent"]),
         MockModelItem("models/gemini-1.5-flash", ["generateContent"]),
         MockModelItem("models/gemini-1.5-pro", ["generateContent"]),
     ]
 
     test_key = "fallback_test_key_456"
     entry = discover_available_models(mock_client, test_key, force_refresh=True)
-    assert entry.selected_model == "gemini-2.0-flash"
+    assert entry.selected_model == "gemini-3.1-flash-lite"
 
-    # Simulate runtime 503 Overloaded on gemini-2.0-flash
-    next_model = blacklist_failed_model("gemini-2.0-flash", api_key=test_key, reason="503 Model Overloaded")
+    # Simulate runtime 503 Overloaded on gemini-3.1-flash-lite
+    next_model = blacklist_failed_model("gemini-3.1-flash-lite", api_key=test_key, reason="503 Model Overloaded")
     assert next_model == "gemini-1.5-flash"
     assert entry.selected_model == "gemini-1.5-flash"
     assert entry.selection_mode == "fallback"
-    assert "gemini-2.0-flash" in entry.blacklisted_models
+    assert "gemini-3.1-flash-lite" in entry.blacklisted_models
 
     # Simulate another failure on gemini-1.5-flash
     next_model2 = blacklist_failed_model("gemini-1.5-flash", api_key=test_key, reason="503 Service Unavailable")

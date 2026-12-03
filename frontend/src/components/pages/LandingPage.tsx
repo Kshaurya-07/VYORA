@@ -119,7 +119,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       title: 'Analyze',
       shape: 'cloud' as const,
       subtitle: 'Multimodal interleaving',
-      desc: 'Gemini 2.0 Flash processes visual frames and acoustic spectrograms in parallel across a 1M token context window.',
+      desc: 'Gemini 3.1 Flash Lite processes visual frames and acoustic spectrograms in parallel across a 1M token context window.',
     },
     {
       step: '03',
@@ -192,7 +192,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             {/* Live Model Badge */}
             <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-sm bg-white border border-neutral-300 text-[10px] font-mono text-neutral-600">
               <span className="w-1.5 h-1.5 rounded-full bg-neutral-950" />
-              <span>{modelStatus?.display_model || 'Gemini 2.0 Flash'}</span>
+              <span>{modelStatus?.display_model || 'Gemini 3.1 Flash Lite'}</span>
             </div>
 
             <button
@@ -288,7 +288,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="pt-4 border-t border-neutral-300 flex flex-wrap items-center gap-x-6 gap-y-2 text-[10px] font-mono text-neutral-500">
               <div className="flex items-center gap-1.5">
                 <span className="text-neutral-400">ENGINE:</span>
-                <span className="text-neutral-950 font-semibold">{modelStatus?.display_model || 'Gemini 2.0 Flash'}</span>
+                <span className="text-neutral-950 font-semibold">{modelStatus?.display_model || 'Gemini 3.1 Flash Lite'}</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="text-neutral-400">CONTEXT:</span>
@@ -614,7 +614,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <span>·</span>
             <span>MIT License</span>
             <span>·</span>
-            <span className="text-neutral-950 font-semibold">Gemini 2.0 Flash</span>
+            <span className="text-neutral-950 font-semibold">Gemini 3.1 Flash Lite</span>
           </div>
         </div>
       </footer>
