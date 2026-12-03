@@ -18,9 +18,9 @@ MODEL_CACHE_TTL_SECONDS = int(os.getenv("MODEL_CACHE_TTL_SECONDS", "3600"))
 
 # Curated multimodal fallback models (in preferential order) used if listing API is unreachable
 CURATED_MULTIMODAL_MODELS = [
-    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash-lite",
     "gemini-3.5-flash",
-    "gemini-2.5-pro",
+    "gemini-3.1-flash-lite",
 ]
 
 # Patterns for models that CANNOT support multimodal video understanding or are deprecated/fictional
@@ -35,6 +35,10 @@ INCOMPATIBLE_NAME_PATTERNS = [
     "gecko",
     "gemini-1.0-pro",
     "gemini-1.0-ultra",
+    "gemini-1.5-flash",
+    "gemini-1.5-pro",
+    "gemini-2.0-flash",
+    "gemini-2.5-flash",
     "gemini-3.8",
     "medlm",
 ]
@@ -112,6 +116,10 @@ def format_model_display_name(model_id: str, raw_display: Optional[str] = None) 
     """Provide a clean, human-readable display name for the model."""
     if raw_display and raw_display.strip():
         return raw_display.strip()
+    if model_id == "gemini-3.5-flash-lite":
+        return "Gemini 3.5 Flash Lite"
+    if model_id == "gemini-3.5-flash":
+        return "Gemini 3.5 Flash"
     if model_id == "gemini-3.1-flash-lite":
         return "Gemini 3.1 Flash Lite"
     if model_id == "gemini-2.0-flash":
@@ -163,8 +171,10 @@ def assess_model_compatibility(
     # 6. Compute scoring tier for intelligent ranking
     # Flash models are prioritized for video processing: fast, massive 1M context, cost-efficient
     score = 500
-    if "3.1-flash-lite" in mid_lower:
+    if "3.5-flash-lite" in mid_lower:
         score = 1000
+    elif "3.1-flash-lite" in mid_lower:
+        score = 950
     elif "2.0-flash" in mid_lower:
         score = 1000
     elif "1.5-flash" in mid_lower:
@@ -499,14 +509,14 @@ def verify_gemini_key_lightweight(api_key: str) -> Tuple[bool, str, Optional[str
     try:
         def _check():
             client = genai.Client(api_key=clean_key)
-            model_info = client.models.get(model="gemini-3.1-flash-lite")
-            return getattr(model_info, "display_name", "Gemini 3.1 Flash Lite")
+            model_info = client.models.get(model="gemini-3.5-flash-lite")
+            return getattr(model_info, "display_name", "Gemini 3.5 Flash Lite")
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
             future = executor.submit(_check)
             display_name = future.result(timeout=4.0)
 
-        return True, f"API key successfully verified. Connected to Google Gemini ({display_name}).", "gemini-3.1-flash-lite"
+        return True, f"API key successfully verified. Connected to Google Gemini ({display_name}).", "gemini-3.5-flash-lite"
 
     except concurrent.futures.TimeoutError:
         return False, "Verification timed out connecting to Google Gemini API (network delay). Please retry.", None

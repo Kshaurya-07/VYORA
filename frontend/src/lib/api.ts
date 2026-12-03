@@ -123,8 +123,8 @@ export interface SystemConfig {
 }
 
 export function formatModelDisplay(modelId?: string): string {
-  if (!modelId) return 'Gemini 3.1 Flash Lite';
-  if (modelId === 'gemini-3.1-flash-lite') return 'Gemini 3.1 Flash Lite';
+  if (!modelId) return 'Gemini 3.5 Flash Lite';
+  if (modelId === 'gemini-3.5-flash-lite') return 'Gemini 3.5 Flash Lite';
   if (modelId === 'gemini-1.5-flash') return 'Gemini 1.5 Flash';
   if (modelId === 'gemini-1.5-pro') return 'Gemini 1.5 Pro';
   if (modelId === 'gemini-2.5-flash') return 'Gemini 2.5 Flash';
@@ -141,7 +141,7 @@ export async function fetchSystemConfig(): Promise<SystemConfig> {
       const data = await res.json();
       return {
         provider: data.provider || 'Google Gemini',
-        configured_model: data.configured_model || 'gemini-3.1-flash-lite',
+        configured_model: data.configured_model || 'gemini-3.5-flash-lite',
         display_model: data.display_model || formatModelDisplay(data.configured_model),
         status: data.status || 'configured',
         has_api_key_configured: Boolean(data.has_api_key_configured),
@@ -157,7 +157,7 @@ export async function fetchSystemConfig(): Promise<SystemConfig> {
     const health = await fetch(`${API_BASE}/health`);
     if (health.ok) {
       const hData = await health.json();
-      const model = hData.configured_model || hData.model || 'gemini-3.1-flash-lite';
+      const model = hData.configured_model || hData.model || 'gemini-3.5-flash-lite';
       return {
         provider: hData.provider || 'Google Gemini',
         configured_model: model,
@@ -174,8 +174,8 @@ export async function fetchSystemConfig(): Promise<SystemConfig> {
 
   return {
     provider: 'Google Gemini',
-    configured_model: 'gemini-3.1-flash-lite',
-    display_model: 'Gemini 3.1 Flash Lite',
+    configured_model: 'gemini-3.5-flash-lite',
+    display_model: 'Gemini 3.5 Flash Lite',
     status: 'offline',
     has_api_key_configured: false,
     server_api_key_configured: false,
@@ -236,8 +236,8 @@ export async function fetchModelStatus(): Promise<ModelStatusResponse> {
       return {
         provider: data.provider || 'Google Gemini',
         selection_mode: data.selection_mode || 'automatic',
-        selected_model: data.selected_model || data.configured_model || 'gemini-3.1-flash-lite',
-        configured_model: data.configured_model || 'gemini-3.1-flash-lite',
+        selected_model: data.selected_model || data.configured_model || 'gemini-3.5-flash-lite',
+        configured_model: data.configured_model || 'gemini-3.5-flash-lite',
         display_model: data.display_model || formatModelDisplay(data.configured_model),
         status: data.status === 'connected' ? 'connected' : data.status === 'configured' ? 'configured' : 'pending_key',
         has_api_key: Boolean(data.has_api_key_configured),
@@ -254,9 +254,9 @@ export async function fetchModelStatus(): Promise<ModelStatusResponse> {
   return {
     provider: 'Google Gemini',
     selection_mode: 'automatic',
-    selected_model: 'gemini-3.1-flash-lite',
-    configured_model: 'gemini-3.1-flash-lite',
-    display_model: 'Gemini 3.1 Flash Lite',
+    selected_model: 'gemini-3.5-flash-lite',
+    configured_model: 'gemini-3.5-flash-lite',
+    display_model: 'Gemini 3.5 Flash Lite',
     status: 'offline',
     has_api_key: Boolean(customKey),
     server_api_key_configured: false,
@@ -294,7 +294,7 @@ export async function checkBackendHealth(): Promise<{
     if (!res.ok) throw new Error('Health check failed');
     return await res.json();
   } catch {
-    return { status: 'offline', has_api_key_configured: false, model: 'gemini-3.1-flash-lite', display_model: 'Gemini 3.1 Flash Lite' };
+    return { status: 'offline', has_api_key_configured: false, model: 'gemini-3.5-flash-lite', display_model: 'Gemini 3.5 Flash Lite' };
   }
 }
 

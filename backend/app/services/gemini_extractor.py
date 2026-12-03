@@ -504,9 +504,14 @@ def get_cached_result(file_id: str) -> Optional[MediaAnalysisResult]:
     return None
 
 def save_cache_result(result: MediaAnalysisResult):
-    cache_file = DATA_CACHE_DIR / f"{result.file_id}.json"
-    with open(cache_file, "w", encoding="utf-8") as f:
-        json.dump(result.model_dump(), f, indent=2)
+    # Best-effort only: a cache write must never fail the extraction job
+    # (e.g. read-only filesystem on serverless).
+    try:
+        cache_file = DATA_CACHE_DIR / f"{result.file_id}.json"
+        with open(cache_file, "w", encoding="utf-8") as f:
+            json.dump(result.model_dump(), f, indent=2)
+    except Exception:
+        pass
 
 async def extract_media_knowledge(
     file_id: str,
