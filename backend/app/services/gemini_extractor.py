@@ -1,3 +1,4 @@
+import base64
 import json
 import re
 import time
@@ -34,6 +35,11 @@ from app.models.schemas import (
     MediaTranscriptAndScenesExtraction,
     ExtractionErrorDetail,
     SentimentAndTone,
+    LocalizedSummaryExtraction,
+    ExamNote,
+    DEFAULT_SUMMARY_LANGUAGE,
+    SUMMARY_LANGUAGE_DESCRIPTIONS,
+    normalize_summary_language,
 )
 from app.services.media_service import get_media_path, get_media_mime_type, format_seconds
 
@@ -513,6 +519,316 @@ def save_cache_result(result: MediaAnalysisResult):
     except Exception:
         pass
 
+async def localize_analysis_text(
+    executive_summary: str,
+    key_takeaways: Any,
+    language: str,
+    api_key: Optional[str] = None,
+) -> LocalizedSummaryExtraction:
+    """Translate/localize an already-extracted English executive summary and
+    key takeaways into the requested summary language.
+
+    ONE lightweight Gemini text call only — the extraction pipeline is NOT
+    re-run. Used by POST /api/projects/{id}/localize when the user switches
+    language on an already-imported video.
+    """
+    try:
+        lang = normalize_summary_language(language)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    resolved_key = get_api_key(api_key)
+    if not resolved_key or not resolved_key.strip():
+        raise HTTPException(
+            status_code=401,
+            detail="Google Gemini API Key is required. Please set GEMINI_API_KEY in environment or configure it in Settings."
+        )
+
+    lang_desc = SUMMARY_LANGUAGE_DESCRIPTIONS.get(lang, lang)
+    takeaway_texts = [
+        (t.text if hasattr(t, "text") else str(t)) for t in (key_takeaways or [])
+    ]
+
+    model, _selection_mode, _ = get_active_model_selection(api_key=resolved_key)
+    client = genai.Client(
+        api_key=resolved_key.strip(),
+        http_options=types.HttpOptions(timeout=60000),
+    )
+
+    safe_schema = sanitize_schema_for_gemini_api(LocalizedSummaryExtraction)
+    is_compat, compat_msg = validate_schema_compatibility(safe_schema)
+    if not is_compat:
+        raise HTTPException(status_code=500, detail=f"Schema validation error for localize: {compat_msg}")
+
+    prompt = (
+        f"Translate/localize the following lecture summary and key takeaways into {lang_desc}.\n"
+        "Keep the meaning, facts, and technical terms accurate. "
+        "Return the same number of key takeaways, in the same order, translated into the requested language.\n"
+        "If the requested language is English, return the original English text unchanged.\n\n"
+        f"EXECUTIVE SUMMARY:\n{executive_summary or ''}\n\n"
+        "KEY TAKEAWAYS:\n"
+        + ("\n".join(f"- {t}" for t in takeaway_texts) if takeaway_texts else "- (none)")
+    )
+
+    gen_config = types.GenerateContentConfig(
+        system_instruction=(
+            "You are a precise translator for VYORA AI. "
+            "Localize the given lecture summary and takeaways into the requested language, "
+            "preserving meaning and technical terms. Respond ONLY with valid JSON matching the schema."
+        ),
+        response_mime_type="application/json",
+        response_schema=safe_schema,
+        temperature=0.2,
+        max_output_tokens=4096,
+        safety_settings=STANDARD_SAFETY_SETTINGS,
+    )
+    response = await asyncio.to_thread(
+        client.models.generate_content,
+        model=model,
+        contents=prompt,
+        config=gen_config,
+    )
+    parsed = parse_structured_gemini_response(
+        response=response,
+        schema_model=LocalizedSummaryExtraction,
+        stage_name="LOCALIZE_SUMMARY",
+        model_name=model,
+    )
+    if not isinstance(parsed, LocalizedSummaryExtraction):
+        parsed = LocalizedSummaryExtraction(**parsed)
+    return parsed
+
+
+# --- Exam-note concept images -------------------------------------------------
+# One small educational illustration per flagged concept, generated with a
+# Gemini image model and stored as a data URI on the concept itself (inside
+# the stored exam_note JSON — no extra DB columns). Image generation is
+# best-effort: any failure is swallowed and the text note is returned as-is.
+EXAM_NOTE_IMAGE_MODEL = "gemini-3.1-flash-image"
+MAX_EXAM_NOTE_IMAGES = 3
+EXAM_NOTE_IMAGE_TIMEOUT_SECONDS = 30
+
+
+def _strip_image_data_uri_from_schema(schema_obj: Any) -> None:
+    """Remove the ``image_data_uri`` field from the response schema sent to
+    Gemini for the exam-note text call. Gemini only decides ``needs_visual``;
+    the image bytes are generated afterwards by the image model, so the text
+    model must never be asked to produce a (huge, fake) data URI."""
+    try:
+        concepts_schema = (schema_obj.properties or {}).get("concepts")
+        items_schema = getattr(concepts_schema, "items", None)
+        props = getattr(items_schema, "properties", None)
+        if props and "image_data_uri" in props:
+            del props["image_data_uri"]
+        required = getattr(items_schema, "required", None)
+        if required and "image_data_uri" in required:
+            required.remove("image_data_uri")
+    except Exception as e:
+        logger.warning(f"[VYORA AI] Could not strip image_data_uri from exam-note schema: {e}")
+
+
+def _build_concept_image_prompt(title: str, explanation: str, lang_desc: str) -> str:
+    return (
+        "Create a clean, simple educational diagram or illustration for a student revision note. "
+        "The picture must help a student understand this concept at a glance.\n\n"
+        f"Concept: {title}\n"
+        f"Meaning: {explanation}\n\n"
+        "Style: minimal flat illustration, white background, clear bold labels for the important parts, "
+        "very little text (labels only, no paragraphs), no watermark, no logo. "
+        "If the concept is in a language other than English, keep any labels in that same language. "
+        f"Language of the note: {lang_desc}. Square image, about 512 pixels."
+    )
+
+
+async def _generate_concept_image(
+    client: Any,
+    title: str,
+    explanation: str,
+    lang_desc: str,
+    model: str = EXAM_NOTE_IMAGE_MODEL,
+    timeout_seconds: float = EXAM_NOTE_IMAGE_TIMEOUT_SECONDS,
+) -> Optional[str]:
+    """Generate ONE small educational image for a concept.
+
+    Returns a full ``data:image/png;base64,...`` URI, or None if the model
+    returns no image. Raises on API/timeout errors — callers must catch.
+    """
+    prompt = _build_concept_image_prompt(title, explanation, lang_desc)
+    config = types.GenerateContentConfig(
+        response_modalities=["IMAGE"],
+        safety_settings=STANDARD_SAFETY_SETTINGS,
+    )
+    response = await asyncio.wait_for(
+        asyncio.to_thread(
+            client.models.generate_content,
+            model=model,
+            contents=prompt,
+            config=config,
+        ),
+        timeout=timeout_seconds,
+    )
+    candidates = getattr(response, "candidates", None) or []
+    for candidate in candidates:
+        content = getattr(candidate, "content", None)
+        for part in getattr(content, "parts", None) or []:
+            inline = getattr(part, "inline_data", None)
+            if inline and getattr(inline, "data", None):
+                mime = getattr(inline, "mime_type", None) or "image/png"
+                raw = inline.data
+                b64 = raw if isinstance(raw, str) else base64.b64encode(raw).decode("ascii")
+                return f"data:{mime};base64,{b64}"
+    return None
+
+
+async def _attach_exam_note_images(
+    note: ExamNote,
+    client: Any,
+    lang_desc: str,
+) -> ExamNote:
+    """Generate images concurrently for the concepts flagged ``needs_visual``
+    (max MAX_EXAM_NOTE_IMAGES) and store each as ``image_data_uri`` on its
+    concept. Never raises: a failed/timed-out image is skipped and the note
+    is returned unchanged for that concept.
+    """
+    flagged = [c for c in (note.concepts or []) if getattr(c, "needs_visual", False)]
+    flagged = flagged[:MAX_EXAM_NOTE_IMAGES]
+    if not flagged:
+        return note
+
+    async def _one(concept: Any) -> None:
+        try:
+            uri = await _generate_concept_image(
+                client,
+                title=getattr(concept, "title", "") or "",
+                explanation=getattr(concept, "explanation", "") or "",
+                lang_desc=lang_desc,
+            )
+            if uri:
+                concept.image_data_uri = uri
+        except Exception as e:
+            logger.warning(
+                "[VYORA AI] Exam-note image skipped for concept "
+                f"'{getattr(concept, 'title', '')}': {sanitize_error_message(e)}"
+            )
+
+    await asyncio.gather(*(_one(c) for c in flagged))
+    return note
+
+
+async def generate_exam_note(
+    executive_summary: str,
+    key_takeaways: Any,
+    chapters: Any,
+    transcript: Any,
+    language: str,
+    api_key: Optional[str] = None,
+) -> ExamNote:
+    """Generate an exam-friendly revision note from the STORED analysis.
+
+    ONE lightweight Gemini text call only — the extraction pipeline is NOT
+    re-run. Used by POST /api/projects/{id}/exam-note. The note is kept
+    concise (a revision note, not a full summary) and written in simple,
+    easy language in the requested summary language.
+    """
+    try:
+        lang = normalize_summary_language(language)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    resolved_key = get_api_key(api_key)
+    if not resolved_key or not resolved_key.strip():
+        raise HTTPException(
+            status_code=401,
+            detail="Google Gemini API Key is required. Please set GEMINI_API_KEY in environment or configure it in Settings."
+        )
+
+    lang_desc = SUMMARY_LANGUAGE_DESCRIPTIONS.get(lang, lang)
+    takeaway_texts = [
+        (t.text if hasattr(t, "text") else str(t)) for t in (key_takeaways or [])
+    ]
+
+    def _get(item: Any, key: str, default: str = "") -> str:
+        if isinstance(item, dict):
+            return str(item.get(key) or default)
+        return str(getattr(item, key, default) or default)
+
+    chapter_lines = [
+        f"- {_get(c, 'title')}: {_get(c, 'summary')}" for c in (chapters or [])
+    ]
+    transcript_text = " ".join(_get(t, "text") for t in (transcript or []))
+
+    # Keep the source compact so the single call stays fast and cheap.
+    source_parts = [
+        f"EXECUTIVE SUMMARY:\n{executive_summary or ''}",
+        "KEY TAKEAWAYS:\n" + ("\n".join(f"- {t}" for t in takeaway_texts) if takeaway_texts else "- (none)"),
+        "CHAPTERS:\n" + ("\n".join(chapter_lines) if chapter_lines else "- (none)"),
+        f"TRANSCRIPT (excerpt):\n{transcript_text[:8000]}",
+    ]
+    source_text = "\n\n".join(source_parts)[:12000]
+
+    model, _selection_mode, _ = get_active_model_selection(api_key=resolved_key)
+    client = genai.Client(
+        api_key=resolved_key.strip(),
+        http_options=types.HttpOptions(timeout=60000),
+    )
+
+    safe_schema = sanitize_schema_for_gemini_api(ExamNote)
+    # The text model only decides needs_visual; it must never be asked to
+    # emit image_data_uri (generated afterwards by the image model).
+    _strip_image_data_uri_from_schema(safe_schema)
+    is_compat, compat_msg = validate_schema_compatibility(safe_schema)
+    if not is_compat:
+        raise HTTPException(status_code=500, detail=f"Schema validation error for exam note: {compat_msg}")
+
+    prompt = (
+        f"Write a concise exam revision note in {lang_desc} from the lecture material below. "
+        "Use SIMPLE, easy language a student can revise quickly. Keep it short — a revision note, not a full summary.\n"
+        "Sections (exactly these):\n"
+        "1. 'definitions': key definitions, one short line each.\n"
+        "2. 'concepts': important concepts, simple explanation of 2-3 lines each. "
+        "For each concept set 'needs_visual' to true ONLY if a picture or diagram would genuinely help a student "
+        "understand it (for example a chessboard diagram for N-Queens, a flowchart, or a labelled diagram). "
+        f"Flag at most {MAX_EXAM_NOTE_IMAGES} concepts; leave it false for the rest.\n"
+        "3. 'formulas': formulas/rules if any — empty list if the lecture has none.\n"
+        "4. 'must_remember': must-remember points (the most exam-critical facts).\n"
+        "5. 'likely_questions': 3-5 likely exam questions, each with a one-line answer.\n\n"
+        f"{source_text}"
+    )
+
+    gen_config = types.GenerateContentConfig(
+        system_instruction=(
+            "You are an expert exam-prep tutor for VYORA AI. "
+            "Turn lecture material into a short, simple, exam-friendly revision note. "
+            "Respond ONLY with valid JSON matching the schema."
+        ),
+        response_mime_type="application/json",
+        response_schema=safe_schema,
+        temperature=0.2,
+        max_output_tokens=4096,
+        safety_settings=STANDARD_SAFETY_SETTINGS,
+    )
+    response = await asyncio.to_thread(
+        client.models.generate_content,
+        model=model,
+        contents=prompt,
+        config=gen_config,
+    )
+    parsed = parse_structured_gemini_response(
+        response=response,
+        schema_model=ExamNote,
+        stage_name="EXAM_NOTE",
+        model_name=model,
+    )
+    if not isinstance(parsed, ExamNote):
+        parsed = ExamNote(**parsed)
+    # Best-effort concept images: never block or break the text note.
+    try:
+        await _attach_exam_note_images(parsed, client, lang_desc)
+    except Exception as e:
+        logger.warning(f"[VYORA AI] Exam-note image step skipped: {sanitize_error_message(e)}")
+    return parsed
+
+
 async def extract_media_knowledge(
     file_id: str,
     api_key: Optional[str] = None,
@@ -520,7 +836,12 @@ async def extract_media_knowledge(
     selected_model_override: Optional[str] = None,
     job_id: Optional[str] = None,
     correlation_id: Optional[str] = None,
+    summary_language: str = DEFAULT_SUMMARY_LANGUAGE,
 ) -> MediaAnalysisResult:
+    try:
+        summary_language = normalize_summary_language(summary_language)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     ext_start_time = time.time()
     jid = job_id or f"job_{file_id[:8]}"
     cid = correlation_id or f"corr_{file_id[:8]}"
@@ -1123,16 +1444,33 @@ async def extract_media_knowledge(
     # -------------------------------------------------------------
     # STAGE A: Core Overview & Executive Summary & Action Items
     # -------------------------------------------------------------
+    # Localized summary language (global user setting; default English).
+    lang_desc = SUMMARY_LANGUAGE_DESCRIPTIONS.get(summary_language, summary_language)
     overview_sys_instruction = (
         "You are an expert Media Knowledge Extractor for VYORA AI.\n"
         "Your task is to analyze the high-level themes, arguments, overview, duration, and key takeaways.\n"
-        "Generate a structured JSON overview matching the schema strictly."
+        "Generate a structured JSON overview matching the schema strictly.\n"
+        "For every key takeaway, give 'timestamp_seconds' (seconds where that point is discussed, null if unknown) "
+        "and 'priority': 'must-remember' for the most exam/learning-critical points (roughly half or fewer of the "
+        "takeaways) and 'good-to-know' for the rest.\n"
+        "Also return 'tldr_one_line' (exactly one sentence capturing the whole media), "
+        "'tldr_short' (2-3 sentences capturing the whole media), and 'simple_summary' "
+        "(the lecture explained in very simple words for a complete beginner, no jargon).\n"
+        f"Also return a localized version of the executive summary ('summary_localized', a concise 1-2 paragraph "
+        f"version) and of the key takeaways ('key_takeaways_localized', same points, same order) in {lang_desc}. "
+        "If the requested language is English, the localized summary and takeaways simply mirror the English "
+        "executive summary and key takeaways."
     )
     overview_prompt = (
         f"Analyze this {'video' if is_video else 'audio'} file '{media_display_name}'.\n"
         "Extract the concise title, total duration in seconds and formatted (MM:SS), "
         "a 2-3 sentence overview, a rich executive summary (2-4 paragraphs), "
-        "4-8 key takeaways, actionable next steps, and sentiment/tone analysis."
+        "4-8 key takeaways (each with its timestamp in seconds and a must-remember/good-to-know priority), "
+        "actionable next steps, and sentiment/tone analysis.\n"
+        "Also return 'tldr_one_line' (one sentence), 'tldr_short' (2-3 sentences), "
+        f"'summary_localized' (the executive summary in {lang_desc}), "
+        f"'key_takeaways_localized' (the key takeaways in {lang_desc}), "
+        "and 'simple_summary' (the lecture explained in very simple words for a beginner)."
     )
     overview_res: MediaOverviewExtraction = await _run_stage_with_recovery(
         stage_name="ANALYZING_VIDEO",
@@ -1142,7 +1480,7 @@ async def extract_media_knowledge(
         progress_start=68.0,
         progress_end=76.0,
         progress_label="Analyzing video overview & executive summary",
-        max_tokens=4096,
+        max_tokens=6144,
     )
 
     # -------------------------------------------------------------
@@ -1221,7 +1559,7 @@ async def extract_media_knowledge(
                 end_time_formatted=duration_fmt,
                 title=getattr(overview_res, "title", "Full Presentation") or "Full Presentation",
                 summary=getattr(overview_res, "overview", "Complete recording") or "Complete recording",
-                key_moments=getattr(overview_res, "key_takeaways", [])[:3] or ["Key discussion"],
+                key_moments=[(t.text if hasattr(t, "text") else str(t)) for t in getattr(overview_res, "key_takeaways", [])][:3] or ["Key discussion"],
             )
         ]
     else:
@@ -1274,6 +1612,12 @@ async def extract_media_knowledge(
         "overview": getattr(overview_res, "overview", "Video overview") or "Video overview",
         "executive_summary": getattr(overview_res, "executive_summary", "") or getattr(overview_res, "overview", ""),
         "key_takeaways": key_takeaways,
+        "tldr_one_line": getattr(overview_res, "tldr_one_line", "") or "",
+        "tldr_short": getattr(overview_res, "tldr_short", "") or "",
+        "summary_localized": getattr(overview_res, "summary_localized", "") or "",
+        "key_takeaways_localized": getattr(overview_res, "key_takeaways_localized", []) or [],
+        "simple_summary": getattr(overview_res, "simple_summary", "") or "",
+        "summary_language": summary_language,
         "chapters": [c.model_dump() for c in chapters],
         "transcript": [t.model_dump() for t in transcript],
         "visual_scenes": [v.model_dump() for v in visual_scenes],

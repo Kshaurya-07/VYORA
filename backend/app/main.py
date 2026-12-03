@@ -42,6 +42,8 @@ from app.models.schemas import (
     VerifyKeyResponse,
     Quiz,
     QuizGenerateRequest,
+    DEFAULT_SUMMARY_LANGUAGE,
+    normalize_summary_language,
 )
 from app.services.media_service import (
     get_media_path,
@@ -59,6 +61,8 @@ from app.services.gemini_extractor import (
     get_cached_result,
     save_cache_result,
     sanitize_error_message,
+    localize_analysis_text,
+    generate_exam_note,
 )
 from app.services.qa_service import answer_media_question
 from app.services.quiz_service import generate_quiz, get_saved_quiz
@@ -130,6 +134,20 @@ class StartProcessingRequest(BaseModel):
     url: Optional[str] = None
     title: Optional[str] = None
     api_key: Optional[str] = None
+    # Global user setting (frontend localStorage `vyora-summary-language`):
+    # language for summary_localized / key_takeaways_localized. Default English.
+    summary_language: Optional[str] = None
+
+class LocalizeRequest(BaseModel):
+    # Same global summary-language setting; same accepted values as
+    # StartProcessingRequest.summary_language. Unknown values -> 400.
+    language: str
+
+class ExamNoteRequest(BaseModel):
+    # Optional language override. If omitted, falls back to the project's
+    # stored summary_language (or "English"). Same accepted values as the
+    # global summary-language setting; unknown values -> 400.
+    language: Optional[str] = None
 
 class IngestUrlRequest(BaseModel):
     url: str
@@ -312,6 +330,19 @@ async def get_project_details(project_id: str):
         key_takeaways = json.loads(summary_row["key_takeaways"]) if summary_row and summary_row["key_takeaways"] else []
         action_items = json.loads(summary_row["action_items"]) if summary_row and summary_row["action_items"] else []
         sentiment_and_tone = json.loads(summary_row["sentiment_and_tone"]) if summary_row and summary_row["sentiment_and_tone"] else {}
+        tldr_one_line = summary_row["tldr_one_line"] if summary_row and "tldr_one_line" in summary_row.keys() and summary_row["tldr_one_line"] else ""
+        tldr_short = summary_row["tldr_short"] if summary_row and "tldr_short" in summary_row.keys() and summary_row["tldr_short"] else ""
+        simple_summary = summary_row["simple_summary"] if summary_row and "simple_summary" in summary_row.keys() and summary_row["simple_summary"] else ""
+        summary_localized = summary_row["summary_localized"] if summary_row and "summary_localized" in summary_row.keys() and summary_row["summary_localized"] else ""
+        key_takeaways_localized = json.loads(summary_row["key_takeaways_localized"]) if summary_row and "key_takeaways_localized" in summary_row.keys() and summary_row["key_takeaways_localized"] else []
+        summary_language = summary_row["summary_language"] if summary_row and "summary_language" in summary_row.keys() and summary_row["summary_language"] else DEFAULT_SUMMARY_LANGUAGE
+        exam_note = None
+        if summary_row and "exam_note" in summary_row.keys() and summary_row["exam_note"]:
+            try:
+                exam_note = json.loads(summary_row["exam_note"])
+            except Exception:
+                exam_note = None
+        exam_note_language = summary_row["exam_note_language"] if summary_row and "exam_note_language" in summary_row.keys() and summary_row["exam_note_language"] else None
 
         # Chapters
         cursor.execute("SELECT * FROM chapters WHERE project_id = %s ORDER BY start_time ASC", (project_id,))
@@ -378,6 +409,14 @@ async def get_project_details(project_id: str):
             "overview": overview,
             "executive_summary": executive_summary,
             "key_takeaways": key_takeaways,
+            "tldr_one_line": tldr_one_line,
+            "tldr_short": tldr_short,
+            "simple_summary": simple_summary,
+            "summary_localized": summary_localized,
+            "key_takeaways_localized": key_takeaways_localized,
+            "summary_language": summary_language,
+            "exam_note": exam_note,
+            "exam_note_language": exam_note_language,
             "chapters": chapters,
             "transcript": transcript,
             "visual_scenes": visual_scenes,
@@ -669,7 +708,13 @@ async def start_processing(
     x_gemini_api_key: Optional[str] = Header(None)
 ):
     key = req.api_key or x_gemini_api_key or get_api_key()
-    
+
+    # Validate the global summary-language setting (400 on unknown values).
+    try:
+        summary_language = normalize_summary_language(req.summary_language)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     file_id = req.file_id
     if not file_id:
         if req.url:
@@ -745,9 +790,10 @@ async def start_processing(
         file_path=media_path,
         api_key=key,
         correlation_id=correlation_id,
+        summary_language=summary_language,
     )
 
-    return {"job_id": job_id, "project_id": file_id, "stage": "QUEUED", "correlation_id": correlation_id}
+    return {"job_id": job_id, "project_id": file_id, "stage": "QUEUED", "correlation_id": correlation_id, "summary_language": summary_language}
 
 @app.get("/api/jobs/{job_id}")
 async def get_job_status(job_id: str):
@@ -824,6 +870,175 @@ async def get_analysis(file_id: str):
         except Exception:
             raise HTTPException(status_code=404, detail="No extracted knowledge found for this media ID.")
     return cached
+
+@app.post("/api/projects/{project_id}/localize")
+async def localize_project_summary(
+    project_id: str,
+    req: LocalizeRequest,
+    x_gemini_api_key: Optional[str] = Header(None),
+):
+    """Localize an already-extracted summary into another language.
+
+    Mechanism the frontend uses when the user switches their global
+    summary language (localStorage `vyora-summary-language`) on an
+    already-imported video. Loads the stored English executive summary +
+    key takeaways, makes ONE lightweight Gemini translation call (the
+    extraction pipeline is NOT re-run), saves summary_localized +
+    key_takeaways_localized + summary_language back onto the stored
+    result, and returns the updated fields.
+    """
+    # Same validation as StartProcessingRequest.summary_language (400 on unknown).
+    try:
+        language = normalize_summary_language(req.language)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM projects WHERE id = %s", (project_id,))
+        proj = cursor.fetchone()
+        if not proj:
+            raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found.")
+        cursor.execute("SELECT * FROM summaries WHERE project_id = %s", (project_id,))
+        summary_row = cursor.fetchone()
+        if not summary_row or not summary_row.get("executive_summary"):
+            raise HTTPException(status_code=404, detail=f"No extracted analysis found for project '{project_id}'.")
+
+        executive_summary = summary_row["executive_summary"] or ""
+        key_takeaways = json.loads(summary_row["key_takeaways"]) if summary_row.get("key_takeaways") else []
+
+    key = x_gemini_api_key or get_api_key()
+    localized = await localize_analysis_text(
+        executive_summary=executive_summary,
+        key_takeaways=key_takeaways,
+        language=language,
+        api_key=key,
+    )
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+        UPDATE summaries
+        SET summary_localized = %s,
+            key_takeaways_localized = %s,
+            summary_language = %s
+        WHERE project_id = %s
+        """, (
+            localized.summary_localized,
+            json.dumps(localized.key_takeaways_localized),
+            language,
+            project_id,
+        ))
+        conn.commit()
+
+    # Keep the on-disk cache in sync when one exists.
+    try:
+        cached = get_cached_result(project_id)
+        if cached:
+            cached.summary_localized = localized.summary_localized
+            cached.key_takeaways_localized = localized.key_takeaways_localized
+            cached.summary_language = language
+            save_cache_result(cached)
+    except Exception:
+        pass
+
+    return {
+        "project_id": project_id,
+        "summary_language": language,
+        "summary_localized": localized.summary_localized,
+        "key_takeaways_localized": localized.key_takeaways_localized,
+    }
+
+@app.post("/api/projects/{project_id}/exam-note")
+async def get_or_generate_exam_note(
+    project_id: str,
+    req: ExamNoteRequest,
+    x_gemini_api_key: Optional[str] = Header(None),
+):
+    """Generate (once per language) an exam-friendly revision note from the
+    STORED analysis — executive summary, key takeaways, chapters, transcript.
+
+    ONE lightweight Gemini call only; the extraction pipeline is NOT re-run.
+    Language: ``req.language`` if given, else the project's stored
+    ``summary_language`` (or "English"). Same accepted values/validation as
+    the global summary-language setting (400 on unknown values).
+    If a note already exists for the requested language it is returned
+    without calling Gemini; a different language re-generates (one call)
+    and overwrites the stored note.
+    """
+    # Resolve the effective language first (400 on unknown values).
+    if req.language is not None:
+        try:
+            language = normalize_summary_language(req.language)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    else:
+        language = None  # resolved from the stored record below
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM projects WHERE id = %s", (project_id,))
+        proj = cursor.fetchone()
+        if not proj:
+            raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found.")
+        cursor.execute("SELECT * FROM summaries WHERE project_id = %s", (project_id,))
+        summary_row = cursor.fetchone()
+        if not summary_row or not summary_row.get("executive_summary"):
+            raise HTTPException(status_code=404, detail=f"No extracted analysis found for project '{project_id}'.")
+
+        if language is None:
+            stored_lang = summary_row.get("summary_language") if "summary_language" in summary_row.keys() else None
+            try:
+                language = normalize_summary_language(stored_lang)
+            except ValueError:
+                language = DEFAULT_SUMMARY_LANGUAGE
+
+        # Re-use the stored note when it already matches the language.
+        stored_note = None
+        stored_note_lang = summary_row.get("exam_note_language") if "exam_note_language" in summary_row.keys() else None
+        if stored_note_lang == language and summary_row.get("exam_note"):
+            try:
+                stored_note = json.loads(summary_row["exam_note"])
+            except Exception:
+                stored_note = None
+        if stored_note is not None:
+            return {"exam_note": stored_note, "exam_note_language": language}
+
+        executive_summary = summary_row["executive_summary"] or ""
+        key_takeaways = json.loads(summary_row["key_takeaways"]) if summary_row.get("key_takeaways") else []
+        cursor.execute("SELECT * FROM chapters WHERE project_id = %s ORDER BY start_time ASC", (project_id,))
+        chapters = [
+            {"title": c["title"], "summary": c["summary"] or ""}
+            for c in cursor.fetchall()
+        ]
+        cursor.execute("SELECT * FROM transcript_segments WHERE project_id = %s ORDER BY start_time ASC", (project_id,))
+        transcript = [{"text": t["text"]} for t in cursor.fetchall()]
+
+    key = x_gemini_api_key or get_api_key()
+    note = await generate_exam_note(
+        executive_summary=executive_summary,
+        key_takeaways=key_takeaways,
+        chapters=chapters,
+        transcript=transcript,
+        language=language,
+        api_key=key,
+    )
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+        UPDATE summaries
+        SET exam_note = %s,
+            exam_note_language = %s
+        WHERE project_id = %s
+        """, (
+            json.dumps(note.model_dump()),
+            language,
+            project_id,
+        ))
+        conn.commit()
+
+    return {"exam_note": note.model_dump(), "exam_note_language": language}
 
 @app.post("/api/chat", response_model=ChatResponse)
 async def chat_with_media(

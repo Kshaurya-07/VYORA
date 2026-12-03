@@ -48,6 +48,37 @@ export interface SentimentAndTone {
   communication_style?: string;
 }
 
+export interface KeyTakeaway {
+  text: string;
+  timestamp_seconds?: number;
+  priority?: 'must-remember' | 'good-to-know';
+}
+
+export interface ExamNoteDefinition {
+  term: string;
+  definition: string;
+}
+
+export interface ExamNoteConcept {
+  title: string;
+  explanation: string;
+  needs_visual?: boolean;
+  image_data_uri?: string;
+}
+
+export interface ExamNoteQuestion {
+  question: string;
+  answer: string;
+}
+
+export interface ExamNote {
+  definitions: ExamNoteDefinition[];
+  concepts: ExamNoteConcept[];
+  formulas: string[];
+  must_remember: string[];
+  likely_questions: ExamNoteQuestion[];
+}
+
 export interface MediaAnalysisResult {
   file_id: string;
   filename: string;
@@ -57,7 +88,15 @@ export interface MediaAnalysisResult {
   title: string;
   overview: string;
   executive_summary: string;
-  key_takeaways: string[];
+  key_takeaways: (string | KeyTakeaway)[];
+  tldr_one_line?: string;
+  tldr_short?: string;
+  summary_localized?: string;
+  key_takeaways_localized?: string[];
+  summary_language?: string;
+  exam_note?: ExamNote;
+  exam_note_language?: string;
+  simple_summary?: string;
   chapters: Chapter[];
   transcript: TranscriptSegment[];
   visual_scenes: VisualScene[];

@@ -168,6 +168,7 @@ async def process_media_background_job(
     file_path: Path,
     api_key: Optional[str] = None,
     correlation_id: Optional[str] = None,
+    summary_language: str = "English",
 ):
     job_start_time = time.time()
     corr_id = correlation_id or str(uuid.uuid4())[:8]
@@ -203,6 +204,7 @@ async def process_media_background_job(
                 selected_model_override=resolved_model,
                 job_id=job_id,
                 correlation_id=corr_id,
+                summary_language=summary_language,
             )
         except Exception as e:
             # Only allow demo cache for the pre-seeded demo presentation; real user projects fail truthfully
@@ -251,21 +253,33 @@ async def process_media_background_job(
 
             # Save summary
             cursor.execute("""
-            INSERT INTO summaries (project_id, overview, executive_summary, key_takeaways, action_items, sentiment_and_tone)
-            VALUES (%s, %s, %s, %s, %s, %s)
+            INSERT INTO summaries (project_id, overview, executive_summary, key_takeaways, action_items, sentiment_and_tone, tldr_one_line, tldr_short, simple_summary, summary_localized, key_takeaways_localized, summary_language)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (project_id) DO UPDATE SET
                 overview = EXCLUDED.overview,
                 executive_summary = EXCLUDED.executive_summary,
                 key_takeaways = EXCLUDED.key_takeaways,
                 action_items = EXCLUDED.action_items,
-                sentiment_and_tone = EXCLUDED.sentiment_and_tone
+                sentiment_and_tone = EXCLUDED.sentiment_and_tone,
+                tldr_one_line = EXCLUDED.tldr_one_line,
+                tldr_short = EXCLUDED.tldr_short,
+                simple_summary = EXCLUDED.simple_summary,
+                summary_localized = EXCLUDED.summary_localized,
+                key_takeaways_localized = EXCLUDED.key_takeaways_localized,
+                summary_language = EXCLUDED.summary_language
             """, (
                 project_id,
                 analysis.overview,
                 analysis.executive_summary,
-                json.dumps(analysis.key_takeaways),
+                json.dumps([t.model_dump() for t in analysis.key_takeaways]),
                 json.dumps([a.model_dump() for a in analysis.action_items]),
-                json.dumps(analysis.sentiment_and_tone)
+                json.dumps(analysis.sentiment_and_tone),
+                getattr(analysis, "tldr_one_line", "") or "",
+                getattr(analysis, "tldr_short", "") or "",
+                getattr(analysis, "simple_summary", "") or "",
+                getattr(analysis, "summary_localized", "") or "",
+                json.dumps(getattr(analysis, "key_takeaways_localized", []) or []),
+                getattr(analysis, "summary_language", "English") or "English",
             ))
 
             # Clear previous entries if re-processing

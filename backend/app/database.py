@@ -208,6 +208,14 @@ def init_db():
             key_takeaways TEXT, -- JSON string
             action_items TEXT, -- JSON string
             sentiment_and_tone TEXT, -- JSON string
+            tldr_one_line TEXT,
+            tldr_short TEXT,
+            simple_summary TEXT,
+            summary_localized TEXT,
+            key_takeaways_localized TEXT, -- JSON string
+            summary_language TEXT DEFAULT 'English',
+            exam_note TEXT, -- JSON string of the generated ExamNote
+            exam_note_language TEXT,
             FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
         )
         """)
@@ -301,6 +309,28 @@ def init_db():
             cursor.execute("ALTER TABLE projects ADD COLUMN source_url TEXT")
         if "gemini_file_name" not in proj_cols:
             cursor.execute("ALTER TABLE projects ADD COLUMN gemini_file_name TEXT")
+
+        cursor.execute(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_name = 'summaries'"
+        )
+        summary_cols = [row["column_name"] for row in cursor.fetchall()]
+        if "tldr_one_line" not in summary_cols:
+            cursor.execute("ALTER TABLE summaries ADD COLUMN tldr_one_line TEXT")
+        if "tldr_short" not in summary_cols:
+            cursor.execute("ALTER TABLE summaries ADD COLUMN tldr_short TEXT")
+        if "simple_summary" not in summary_cols:
+            cursor.execute("ALTER TABLE summaries ADD COLUMN simple_summary TEXT")
+        if "summary_localized" not in summary_cols:
+            cursor.execute("ALTER TABLE summaries ADD COLUMN summary_localized TEXT")
+        if "key_takeaways_localized" not in summary_cols:
+            cursor.execute("ALTER TABLE summaries ADD COLUMN key_takeaways_localized TEXT")
+        if "summary_language" not in summary_cols:
+            cursor.execute("ALTER TABLE summaries ADD COLUMN summary_language TEXT DEFAULT 'English'")
+        if "exam_note" not in summary_cols:
+            cursor.execute("ALTER TABLE summaries ADD COLUMN exam_note TEXT")
+        if "exam_note_language" not in summary_cols:
+            cursor.execute("ALTER TABLE summaries ADD COLUMN exam_note_language TEXT")
 
         conn.commit()
 

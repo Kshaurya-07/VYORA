@@ -7,8 +7,10 @@ import {
   ProcessingJobStatus,
   TranscriptSegment,
   Quiz,
+  ExamNote,
 } from './types';
 import { KnowledgeGraphNode, KnowledgeGraphLink } from '../components/3d/KnowledgeMap3D';
+import { getSummaryLanguage } from '../components/LanguagePicker';
 
 function resolveApiBase(): string {
   let url = import.meta.env.VITE_API_URL;
@@ -397,12 +399,72 @@ export async function startProcessingJob(
   const res = await fetch(`${API_BASE}/process/start`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ file_id: fileId, url, title, api_key: key || undefined }),
+    body: JSON.stringify({
+      file_id: fileId,
+      url,
+      title,
+      api_key: key || undefined,
+      // Global summary-language setting, read at request time so a choice
+      // made on the ImportPage is never stale.
+      summary_language: getSummaryLanguage(),
+    }),
   });
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Failed to start processing job' }));
     throw new Error(err.detail || 'Failed to start processing job');
+  }
+
+  return await res.json();
+}
+
+export interface LocalizeResponse {
+  summary_localized?: string;
+  key_takeaways_localized?: string[];
+  summary_language?: string;
+}
+
+/** Translate an already-imported project's summary + takeaways into `language`. */
+export async function localizeProject(projectId: string, language: string): Promise<LocalizeResponse> {
+  const key = getStoredApiKey();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (key) headers['X-Gemini-Api-Key'] = key;
+
+  const res = await fetch(`${API_BASE}/projects/${projectId}/localize`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ language, api_key: key || undefined }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Localization failed' }));
+    throw new Error(err.detail || 'Localization failed');
+  }
+
+  return await res.json();
+}
+
+export async function generateExamNote(
+  projectId: string,
+  language?: string
+): Promise<{ exam_note: ExamNote; exam_note_language?: string }> {
+  const key = getStoredApiKey();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (key) headers['X-Gemini-Api-Key'] = key;
+
+  const res = await fetch(`${API_BASE}/projects/${projectId}/exam-note`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      // Global summary-language setting; defaults to it when not passed.
+      language: language || getSummaryLanguage(),
+      api_key: key || undefined,
+    }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Exam note generation failed' }));
+    throw new Error(err.detail || 'Exam note generation failed');
   }
 
   return await res.json();

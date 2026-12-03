@@ -281,7 +281,7 @@ export const QuizPanel: React.FC<QuizPanelProps> = ({
                     {q.options.map((opt, optIdx) => {
                       const isSelected = selected === optIdx;
                       const isRightAnswer = optIdx === q.correct_answer_index;
-                      let cls = 'border-neutral-200 bg-white hover:border-neutral-950';
+                      let cls = 'border-neutral-200 bg-white hover:border-neutral-950 hover:bg-neutral-50';
                       if (submitted) {
                         if (isRightAnswer) {
                           cls = 'border-emerald-600 bg-emerald-50 text-emerald-900 font-medium';
@@ -299,7 +299,7 @@ export const QuizPanel: React.FC<QuizPanelProps> = ({
                           type="button"
                           onClick={() => handleSelect(qIdx, optIdx)}
                           disabled={submitted}
-                          className={`flex items-start gap-2 p-2.5 rounded-sm border text-left text-xs leading-relaxed transition-colors ${cls}`}
+                          className={`flex items-start gap-2 p-2.5 rounded-sm border text-left text-xs leading-relaxed transition-colors cursor-pointer ${cls}`}
                         >
                           <span className="font-mono font-bold shrink-0">
                             {OPTION_LETTERS[optIdx]}.

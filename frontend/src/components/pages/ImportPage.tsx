@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { ProcessingCore3D, ProcessingStage } from '../3d/ProcessingCore3D';
+import { LanguagePicker } from '../LanguagePicker';
 import {
   Upload,
   Link as LinkIcon,
@@ -327,6 +328,17 @@ export const ImportPage: React.FC<ImportPageProps> = ({
                 </button>
               </div>
             )}
+
+            {/* Summary Language (global setting — also used by Workspace, Quiz, etc.) */}
+            <div className="flex items-center justify-between gap-3">
+              <label
+                htmlFor="import-summary-language"
+                className="text-[11px] font-mono text-neutral-500 uppercase tracking-wider"
+              >
+                Summary language
+              </label>
+              <LanguagePicker id="import-summary-language" />
+            </div>
 
             {/* Action Bar */}
             <div className="flex items-center justify-between pt-3 border-t border-neutral-200">

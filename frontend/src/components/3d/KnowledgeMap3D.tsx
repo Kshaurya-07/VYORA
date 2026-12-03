@@ -19,6 +19,7 @@ interface KnowledgeMap3DProps {
   nodes: KnowledgeGraphNode[];
   links: KnowledgeGraphLink[];
   onSelectNode?: (node: KnowledgeGraphNode) => void;
+  activeNodeId?: string;
   className?: string;
 }
 
@@ -26,6 +27,7 @@ export const KnowledgeMap3D: React.FC<KnowledgeMap3DProps> = ({
   nodes,
   links,
   onSelectNode,
+  activeNodeId,
   className = 'w-full h-80',
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -37,6 +39,14 @@ export const KnowledgeMap3D: React.FC<KnowledgeMap3DProps> = ({
     x: number;
     y: number;
   } | null>(null);
+
+  // Latest callback / active node via refs so the scene is built once and
+  // never rebuilt when the parent re-renders or playback time changes.
+  const onSelectRef = useRef(onSelectNode);
+  onSelectRef.current = onSelectNode;
+  const activeRef = useRef<string | undefined>(activeNodeId);
+  activeRef.current = activeNodeId;
+  const hoveredRef = useRef<string | null>(null);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -121,7 +131,7 @@ export const KnowledgeMap3D: React.FC<KnowledgeMap3DProps> = ({
 
       const mesh = new THREE.Mesh(geom, mat.clone());
       mesh.position.copy(pos);
-      mesh.userData = { node };
+      mesh.userData = { node, baseColor: (mat.color as THREE.Color).clone() };
       mapGroup.add(mesh);
       nodeMeshes.push(mesh);
     });
@@ -167,6 +177,7 @@ export const KnowledgeMap3D: React.FC<KnowledgeMap3DProps> = ({
       if (intersects.length > 0) {
         const hit = intersects[0].object as THREE.Mesh;
         const n: KnowledgeGraphNode = hit.userData.node;
+        hoveredRef.current = n.id;
         setHoveredNode({
           label: n.label,
           type: n.type,
@@ -177,9 +188,16 @@ export const KnowledgeMap3D: React.FC<KnowledgeMap3DProps> = ({
         });
         document.body.style.cursor = 'pointer';
       } else {
+        hoveredRef.current = null;
         setHoveredNode(null);
         document.body.style.cursor = 'default';
       }
+    };
+
+    const handlePointerLeave = () => {
+      hoveredRef.current = null;
+      setHoveredNode(null);
+      document.body.style.cursor = 'default';
     };
 
     const handleClick = (e: MouseEvent) => {
@@ -192,11 +210,12 @@ export const KnowledgeMap3D: React.FC<KnowledgeMap3DProps> = ({
       if (intersects.length > 0) {
         const hit = intersects[0].object as THREE.Mesh;
         const n: KnowledgeGraphNode = hit.userData.node;
-        onSelectNode?.(n);
+        onSelectRef.current?.(n);
       }
     };
 
     container.addEventListener('mousemove', handlePointerMove);
+    container.addEventListener('mouseleave', handlePointerLeave);
     container.addEventListener('click', handleClick);
 
     const observer = new IntersectionObserver((entries) => {
@@ -205,6 +224,8 @@ export const KnowledgeMap3D: React.FC<KnowledgeMap3DProps> = ({
     observer.observe(container);
 
     const clock = new THREE.Clock();
+    let spinSpeed = 0.06;
+    const ACTIVE_COLOR = new THREE.Color(0x0a0a0a);
 
     const animate = () => {
       if (!isVisible) {
@@ -213,8 +234,28 @@ export const KnowledgeMap3D: React.FC<KnowledgeMap3DProps> = ({
       }
 
       const elapsed = clock.getElapsedTime();
-      mapGroup.rotation.y = elapsed * 0.06;
+      // Idle auto-rotate, easing to a near-stop while a node is hovered
+      // so the tooltip and the node stay still under the cursor.
+      const targetSpeed = hoveredRef.current ? 0.008 : 0.06;
+      spinSpeed = THREE.MathUtils.lerp(spinSpeed, targetSpeed, 0.05);
+      mapGroup.rotation.y += spinSpeed * 0.016;
       mapGroup.rotation.x = Math.sin(elapsed * 0.12) * 0.1;
+
+      // Animated transition when the active chapter changes: the active
+      // node eases up in scale and darkens, with a gentle pulse; the
+      // hovered node grows slightly. Everything else eases back to 1.
+      nodeMeshes.forEach((mesh) => {
+        const n: KnowledgeGraphNode = mesh.userData.node;
+        const isActive = n.id === activeRef.current;
+        const isHovered = n.id === hoveredRef.current;
+        const pulse = isActive ? 1 + Math.sin(elapsed * 3) * 0.08 : 1;
+        const targetScale = (isActive ? 1.45 : isHovered ? 1.25 : 1) * pulse;
+        const s = THREE.MathUtils.lerp(mesh.scale.x, targetScale, 0.18);
+        mesh.scale.setScalar(s);
+        const mat = mesh.material as THREE.MeshStandardMaterial;
+        const base: THREE.Color = mesh.userData.baseColor;
+        mat.color.lerp(isActive ? ACTIVE_COLOR : base, 0.12);
+      });
 
       renderer.render(scene, camera);
       animId = requestAnimationFrame(animate);
@@ -239,15 +280,20 @@ export const KnowledgeMap3D: React.FC<KnowledgeMap3DProps> = ({
       observer.disconnect();
       resizeObserver.disconnect();
       container.removeEventListener('mousemove', handlePointerMove);
+      container.removeEventListener('mouseleave', handlePointerLeave);
       container.removeEventListener('click', handleClick);
       document.body.style.cursor = 'default';
       renderer.dispose();
       videoGeom.dispose();
       chapterGeom.dispose();
       conceptGeom.dispose();
+      lineMat.dispose();
+      nodeMeshes.forEach((m) => (m.material as THREE.Material).dispose());
       container.innerHTML = '';
     };
-  }, [nodes, links, onSelectNode]);
+    // Build once per graph; selection/active changes flow through refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodes, links]);
 
   return (
     <div className={`relative bg-neutral-50/70 border border-neutral-300 rounded-sm overflow-hidden ${className}`}>
@@ -287,6 +333,9 @@ export const KnowledgeMap3D: React.FC<KnowledgeMap3DProps> = ({
               Timestamp: {hoveredNode.timestamp}
             </div>
           )}
+          <div className="text-[10px] font-mono text-neutral-500 mt-0.5">
+            {hoveredNode.type === 'chapter' ? 'Click to open chapter' : 'Click to jump to this moment'}
+          </div>
         </div>
       )}
     </div>

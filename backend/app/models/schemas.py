@@ -1,5 +1,184 @@
 from typing import List, Optional, Dict, Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+# ---------------------------------------------------------------------------
+# Summary language — GLOBAL user setting (Batch 1 convention, reuse in
+# Batch 2/3).
+#
+# The frontend stores the user's chosen language in localStorage
+# (key ``vyora-summary-language``) and sends it as ``summary_language``
+# with every request that generates user-facing text (process/start,
+# localize, and — in later batches — quiz, exam questions, flashcards,
+# doubt answers, audio summary, mind-map).
+#
+# Convention for every future endpoint that generates user-facing text:
+# accept the same ``summary_language`` (or ``language`` on the localize
+# endpoint) parameter, validate it with ``normalize_summary_language``,
+# default to ``DEFAULT_SUMMARY_LANGUAGE`` ("English"), and generate the
+# text in that language. Do NOT duplicate this list elsewhere.
+# ---------------------------------------------------------------------------
+SUPPORTED_SUMMARY_LANGUAGES: List[str] = [
+    "English",
+    "Hinglish",
+    "Hindi",
+    "Bengali",
+    "Tamil",
+    "Telugu",
+    "Marathi",
+    "Kannada",
+    "Malayalam",
+    "Punjabi",
+    "Gujarati",
+    "Urdu",
+    "Odia",
+    "Assamese",
+]
+
+DEFAULT_SUMMARY_LANGUAGE = "English"
+
+# Short codes the frontend sends (LanguagePicker) -> canonical language name.
+# The frontend stores/passes codes ('en', 'hinglish', 'hi', ...); the backend
+# canonical form is the full name. normalize_summary_language accepts both.
+SUMMARY_LANGUAGE_CODES: Dict[str, str] = {
+    "en": "English",
+    "hinglish": "Hinglish",
+    "hi": "Hindi",
+    "bn": "Bengali",
+    "ta": "Tamil",
+    "te": "Telugu",
+    "mr": "Marathi",
+    "kn": "Kannada",
+    "ml": "Malayalam",
+    "pa": "Punjabi",
+    "gu": "Gujarati",
+    "ur": "Urdu",
+    "or": "Odia",
+    "as": "Assamese",
+}
+
+# How each language should be written (used in Gemini prompts).
+SUMMARY_LANGUAGE_DESCRIPTIONS: Dict[str, str] = {
+    "English": "English",
+    "Hinglish": "Hinglish — Hindi-English mix written in Roman script",
+    "Hindi": "Hindi in Devanagari script",
+    "Bengali": "Bengali in its native script",
+    "Tamil": "Tamil in its native script",
+    "Telugu": "Telugu in its native script",
+    "Marathi": "Marathi in its native script",
+    "Kannada": "Kannada in its native script",
+    "Malayalam": "Malayalam in its native script",
+    "Punjabi": "Punjabi in its native script",
+    "Gujarati": "Gujarati in its native script",
+    "Urdu": "Urdu in its native script",
+    "Odia": "Odia in its native script",
+    "Assamese": "Assamese in its native script",
+}
+
+
+def normalize_summary_language(value: Optional[str]) -> str:
+    """Validate a summary language; return the canonical full name.
+
+    ``None``/empty/whitespace-only input falls back to the default
+    ("English"). Accepts both the canonical names (e.g. "Hindi") and the
+    short codes the frontend sends (e.g. "hi", "en", "hinglish") — codes are
+    resolved via ``SUMMARY_LANGUAGE_CODES`` first. Unknown values raise
+    ``ValueError`` — callers turn this into a 400 response.
+    """
+    if value is None or not str(value).strip():
+        return DEFAULT_SUMMARY_LANGUAGE
+    lang = str(value).strip()
+    if lang in SUMMARY_LANGUAGE_CODES:
+        return SUMMARY_LANGUAGE_CODES[lang]
+    if lang not in SUPPORTED_SUMMARY_LANGUAGES:
+        raise ValueError(
+            f"Unsupported summary language: {lang!r}. "
+            f"Supported: {', '.join(SUPPORTED_SUMMARY_LANGUAGES)}"
+        )
+    return lang
+
+
+class KeyTakeaway(BaseModel):
+    text: str = Field(..., description="The key insight or takeaway")
+    timestamp_seconds: Optional[float] = Field(
+        None, description="Timestamp in seconds where this point is discussed (null if unknown)"
+    )
+    priority: str = Field(
+        default="good-to-know",
+        description="Importance: 'must-remember' for exam/learning-critical points, 'good-to-know' for the rest",
+    )
+
+    @field_validator("priority", mode="before")
+    @classmethod
+    def _coerce_priority(cls, v: Any) -> str:
+        # Anything other than the two known values falls back to the default.
+        if v in ("must-remember", "good-to-know"):
+            return v
+        return "good-to-know"
+
+
+def coerce_key_takeaways(value: Any) -> List[Any]:
+    """Coerce a mixed list of plain strings / dicts / KeyTakeaway objects
+    into the shape ``List[KeyTakeaway]`` accepts.
+
+    Old stored JSON keeps takeaways as plain strings — a string becomes
+    ``{"text": <the string>}`` so old results still load. Dicts and
+    already-valid objects pass through unchanged.
+    """
+    if value is None:
+        return []
+    if isinstance(value, (str, dict)):
+        value = [value]
+    coerced: List[Any] = []
+    for item in value:
+        if isinstance(item, str):
+            coerced.append({"text": item})
+        else:
+            coerced.append(item)
+    return coerced
+
+
+class LocalizedSummaryExtraction(BaseModel):
+    """Response shape for the single-call localize/translate step
+    (POST /api/projects/{id}/localize): the stored English executive
+    summary + takeaways rendered in the requested summary language."""
+
+    summary_localized: str = Field(default="", description="Executive summary translated/localized into the requested language")
+    key_takeaways_localized: List[str] = Field(default_factory=list, description="Key takeaways translated/localized into the requested language")
+
+
+class ExamNoteDefinition(BaseModel):
+    term: str = Field(default="", description="Term being defined")
+    definition: str = Field(default="", description="Short one-line definition")
+
+
+class ExamNoteConcept(BaseModel):
+    title: str = Field(default="", description="Concept name")
+    explanation: str = Field(default="", description="Simple explanation, 2-3 lines")
+    needs_visual: bool = Field(
+        default=False,
+        description="True if a picture/diagram would genuinely help understand this concept",
+    )
+    image_data_uri: Optional[str] = Field(
+        default=None,
+        description="Full data URI (data:image/png;base64,...) of a generated educational illustration for this concept, if one was generated",
+    )
+
+
+class ExamNoteQuestion(BaseModel):
+    question: str = Field(default="", description="Likely exam question")
+    answer: str = Field(default="", description="One-line answer")
+
+
+class ExamNote(BaseModel):
+    """Exam-friendly revision note (Notes tab), generated once per language
+    from the stored analysis and re-used until the language changes.
+    All sections default to empty so partial/missing sections still load."""
+
+    definitions: List[ExamNoteDefinition] = Field(default_factory=list, description="Key definitions, short one-line each")
+    concepts: List[ExamNoteConcept] = Field(default_factory=list, description="Important concepts, simple 2-3 line explanations")
+    formulas: List[str] = Field(default_factory=list, description="Formulas/rules if any (empty list if none)")
+    must_remember: List[str] = Field(default_factory=list, description="Must-remember points")
+    likely_questions: List[ExamNoteQuestion] = Field(default_factory=list, description="3-5 likely exam questions, each with a one-line answer")
 
 class Chapter(BaseModel):
     start_time: float = Field(..., description="Start time in seconds")
@@ -63,7 +242,18 @@ class MediaAnalysisResult(BaseModel):
     title: str
     overview: str
     executive_summary: str
-    key_takeaways: List[str]
+    key_takeaways: List[KeyTakeaway]
+
+    @field_validator("key_takeaways", mode="before")
+    @classmethod
+    def _coerce_takeaway_strings(cls, v: Any) -> List[Any]:
+        return coerce_key_takeaways(v)
+    tldr_one_line: str = Field(default="", description="One-sentence TL;DR of the media")
+    tldr_short: str = Field(default="", description="2-3 sentence TL;DR of the media")
+    summary_localized: str = Field(default="", description="Executive summary in the user's chosen summary_language")
+    key_takeaways_localized: List[str] = Field(default_factory=list, description="Key takeaways in the user's chosen summary_language")
+    simple_summary: str = Field(default="", description="Lecture explained in very simple words, beginner-friendly")
+    summary_language: str = Field(default=DEFAULT_SUMMARY_LANGUAGE, description="Language used for summary_localized / key_takeaways_localized")
     chapters: List[Chapter]
     transcript: List[TranscriptSegment]
     visual_scenes: List[VisualScene]
@@ -82,9 +272,20 @@ class MediaOverviewExtraction(BaseModel):
     duration_formatted: str = Field(default="02:00", description="Formatted duration string (e.g. '04:15' or '01:23:45')")
     overview: str = Field(..., description="2-3 sentence high-level overview")
     executive_summary: str = Field(..., description="Rich, detailed executive summary covering major themes, arguments, and conclusions")
-    key_takeaways: List[str] = Field(default_factory=list, description="4-8 bullet points highlighting key insights")
+    key_takeaways: List[KeyTakeaway] = Field(default_factory=list, description="4-8 bullet points highlighting key insights, each with timestamp and priority")
+    tldr_one_line: str = Field(default="", description="One-sentence TL;DR of the media")
+    tldr_short: str = Field(default="", description="2-3 sentence TL;DR of the media")
+    summary_localized: str = Field(default="", description="Executive summary in the user's chosen summary_language")
+    key_takeaways_localized: List[str] = Field(default_factory=list, description="Key takeaways in the user's chosen summary_language")
+    simple_summary: str = Field(default="", description="Lecture explained in very simple words, beginner-friendly")
+    summary_language: str = Field(default=DEFAULT_SUMMARY_LANGUAGE, description="Language used for summary_localized / key_takeaways_localized")
     action_items: List[ActionItem] = Field(default_factory=list, description="Actionable next steps or takeaways")
     sentiment_and_tone: SentimentAndTone = Field(default_factory=SentimentAndTone, description="Overall tone, energy level, and communication style")
+
+    @field_validator("key_takeaways", mode="before")
+    @classmethod
+    def _coerce_takeaway_strings(cls, v: Any) -> List[Any]:
+        return coerce_key_takeaways(v)
 
 class MediaChaptersExtraction(BaseModel):
     chapters: List[Chapter] = Field(default_factory=list, description="Chronological chapters covering the entire duration with key moments")
