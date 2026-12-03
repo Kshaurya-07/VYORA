@@ -42,6 +42,8 @@ from app.models.schemas import (
     VerifyKeyResponse,
     Quiz,
     QuizGenerateRequest,
+    ExamQuestion,
+    Flashcard,
     DEFAULT_SUMMARY_LANGUAGE,
     normalize_summary_language,
 )
@@ -63,9 +65,18 @@ from app.services.gemini_extractor import (
     sanitize_error_message,
     localize_analysis_text,
     generate_exam_note,
+    generate_exam_questions,
+    generate_mindmap,
+    explain_doubt,
 )
 from app.services.qa_service import answer_media_question
 from app.services.quiz_service import generate_quiz, get_saved_quiz
+from app.services.flashcard_service import (
+    build_flashcard,
+    delete_flashcard,
+    get_flashcards,
+    save_flashcard,
+)
 from app.services.model_discovery_service import (
     get_model_status_payload,
     get_active_model_selection,
@@ -147,6 +158,44 @@ class ExamNoteRequest(BaseModel):
     # Optional language override. If omitted, falls back to the project's
     # stored summary_language (or "English"). Same accepted values as the
     # global summary-language setting; unknown values -> 400.
+    language: Optional[str] = None
+
+class FlashcardCreateRequest(BaseModel):
+    # The key takeaway this card is made from (required, non-empty).
+    takeaway_text: str
+    # Timestamp in the media the takeaway came from, if known.
+    timestamp_seconds: Optional[float] = None
+    # Language for the card text. Same accepted values as the global
+    # summary-language setting; unknown values -> 400. ``summary_language``
+    # is accepted as an alias. If both are omitted, the project's stored
+    # summary_language (or "English") is used.
+    language: Optional[str] = None
+    summary_language: Optional[str] = None
+
+class ExamQuestionsRequest(BaseModel):
+    # Optional language override. If omitted, falls back to the project's
+    # stored summary_language (or "English"). Same accepted values as the
+    # global summary-language setting; unknown values -> 400.
+    summary_language: Optional[str] = None
+
+class MindMapRequest(BaseModel):
+    # Optional language override. If omitted, falls back to the project's
+    # stored summary_language (or "English"). Same accepted values as the
+    # global summary-language setting; unknown values -> 400.
+    summary_language: Optional[str] = None
+
+class DoubtRequest(BaseModel):
+    # The text the user did not understand: a chapter title/summary, a
+    # key takeaway, or a transcript line.
+    text: str
+    timestamp_seconds: Optional[float] = None
+    # Language for the explanation. Follows the global summary-language
+    # convention: ``summary_language`` is the canonical parameter name
+    # (same accepted values as StartProcessingRequest.summary_language,
+    # unknown values -> 400); ``language`` is accepted as an alias.
+    # If neither is given, falls back to the project's stored
+    # summary_language (or "English").
+    summary_language: Optional[str] = None
     language: Optional[str] = None
 
 class IngestUrlRequest(BaseModel):
@@ -309,6 +358,234 @@ async def list_projects(user_id: str = "default_user"):
             })
         return projects
 
+# ----------------- Cross-Video Search (Batch 3 feature 2) -----------------
+def _escape_like_pattern(value: str) -> str:
+    """Escape LIKE wildcards so a user query matches literally."""
+    return (
+        value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    )
+
+
+def _make_snippet(text: str, query: str, radius: int = 60) -> str:
+    """Verbatim ~120-char window around the first match, match roughly centred."""
+    idx = text.lower().find(query.lower())
+    if idx < 0:
+        snippet = text[:120]
+        return snippet + ("…" if len(text) > 120 else "")
+    start = max(0, idx - radius)
+    end = min(len(text), idx + len(query) + radius)
+    if start == 0:
+        end = min(len(text), 120)
+    if end == len(text):
+        start = max(0, len(text) - 120)
+    snippet = text[start:end].strip()
+    if start > 0:
+        snippet = "…" + snippet
+    if end < len(text):
+        snippet = snippet + "…"
+    return snippet
+
+
+def _parse_takeaway_texts(raw: Any) -> List[tuple]:
+    """Stored key_takeaways JSON (strings or {text, timestamp_seconds} dicts)
+    -> list of (text, timestamp_seconds-or-None)."""
+    if not raw:
+        return []
+    try:
+        items = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        return []
+    if isinstance(items, (str, dict)):
+        items = [items]
+    parsed: List[tuple] = []
+    for item in items or []:
+        if isinstance(item, str):
+            parsed.append((item, None))
+        elif isinstance(item, dict):
+            text = item.get("text") or ""
+            ts = item.get("timestamp_seconds")
+            parsed.append((text, float(ts) if ts is not None else None))
+    return parsed
+
+
+def _chapter_title_for_time(chapters: List[Dict[str, Any]], seconds: float) -> Optional[str]:
+    """Title of the chapter a timestamp falls in (nearest preceding one
+    when it falls between chapters, else None)."""
+    best: Optional[str] = None
+    for ch in chapters:
+        if ch["start_time"] <= seconds < ch["end_time"]:
+            return ch["title"]
+        if ch["start_time"] <= seconds:
+            best = ch["title"]
+    return best
+
+
+@app.get("/api/projects/search")
+async def search_all_projects(
+    q: Optional[str] = Query(None),
+    language: Optional[str] = Query(None),
+):
+    """Cross-video search (Batch 3 feature 2): search ALL projects at once.
+
+    Searches title, executive summary, key takeaways, chapter titles /
+    summaries and transcript text with SQL ILIKE (no embeddings). Snippets
+    are verbatim stored text (~120 chars around the match) — no
+    translation, so ``language`` is accepted for API consistency (validated
+    with the global summary-language convention, 400 on unknown values)
+    but does not change the snippets. Returns a list grouped by project,
+    most matches first, at most 3 matches per project, at most 20 projects.
+    """
+    query = (q or "").strip()
+    if len(query) < 2 or len(query) > 200:
+        raise HTTPException(
+            status_code=400,
+            detail="Search query must be between 2 and 200 characters.",
+        )
+    try:
+        normalize_summary_language(language)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    pattern = f"%{_escape_like_pattern(query)}%"
+    grouped: Dict[str, Dict[str, Any]] = {}
+
+    def ensure(project_id: str, title: str) -> Dict[str, Any]:
+        if project_id not in grouped:
+            grouped[project_id] = {
+                "project_id": project_id,
+                "title": title,
+                "matches": [],
+                "match_count": 0,
+            }
+        return grouped[project_id]
+
+    def add_match(
+        project_id: str,
+        title: str,
+        source: str,
+        text: str,
+        chapter_title: Optional[str],
+        timestamp_seconds: Optional[float],
+    ) -> None:
+        entry = ensure(project_id, title)
+        entry["match_count"] += 1
+        if len(entry["matches"]) >= 3:
+            return
+        entry["matches"].append({
+            "snippet": _make_snippet(text, query),
+            "source": source,
+            "chapter_title": chapter_title,
+            "timestamp_seconds": timestamp_seconds,
+        })
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+
+        # 1. Project titles.
+        cursor.execute(
+            "SELECT id, title FROM projects WHERE title ILIKE %s",
+            (pattern,),
+        )
+        titles = {r["id"]: r["title"] for r in cursor.fetchall()}
+        for pid, title in titles.items():
+            add_match(pid, title, "title", title, None, None)
+
+        # 2. Executive summaries + key takeaways (stored as JSON text).
+        cursor.execute(
+            "SELECT project_id, executive_summary, key_takeaways "
+            "FROM summaries "
+            "WHERE executive_summary ILIKE %s OR key_takeaways::text ILIKE %s",
+            (pattern, pattern),
+        )
+        summary_rows = cursor.fetchall()
+        for row in summary_rows:
+            pid = row["project_id"]
+            title = titles.get(pid)
+            if title is None:
+                cursor.execute("SELECT title FROM projects WHERE id = %s", (pid,))
+                prow = cursor.fetchone()
+                if not prow:
+                    continue
+                title = prow["title"]
+                titles[pid] = title
+            if row["executive_summary"] and query.lower() in row["executive_summary"].lower():
+                add_match(pid, title, "summary", row["executive_summary"], None, None)
+            takeaways = _parse_takeaway_texts(row["key_takeaways"])
+            for text, ts in takeaways:
+                if query.lower() in text.lower():
+                    add_match(pid, title, "takeaway", text, None, ts)
+
+        # 3. Chapters (title or summary matches).
+        cursor.execute(
+            "SELECT project_id, title, summary, start_time FROM chapters "
+            "WHERE title ILIKE %s OR summary ILIKE %s LIMIT 100",
+            (pattern, pattern),
+        )
+        for row in cursor.fetchall():
+            pid = row["project_id"]
+            title = titles.get(pid)
+            if title is None:
+                cursor.execute("SELECT title FROM projects WHERE id = %s", (pid,))
+                prow = cursor.fetchone()
+                if not prow:
+                    continue
+                title = prow["title"]
+                titles[pid] = title
+            source_text = row["title"] if query.lower() in (row["title"] or "").lower() else (row["summary"] or "")
+            if source_text:
+                add_match(pid, title, "chapter", source_text, row["title"], float(row["start_time"]))
+
+        # 4. Transcript segments (timestamped; chapter resolved below).
+        cursor.execute(
+            "SELECT project_id, text, start_time FROM transcript_segments "
+            "WHERE text ILIKE %s ORDER BY project_id, start_time ASC LIMIT 200",
+            (pattern,),
+        )
+        transcript_rows = cursor.fetchall()
+        for row in transcript_rows:
+            pid = row["project_id"]
+            title = titles.get(pid)
+            if title is None:
+                cursor.execute("SELECT title FROM projects WHERE id = %s", (pid,))
+                prow = cursor.fetchone()
+                if not prow:
+                    continue
+                title = prow["title"]
+                titles[pid] = title
+            # Count the match even if the 3-match cap hides it; the
+            # chapter name is resolved below.
+            entry = ensure(pid, title)
+            entry["match_count"] += 1
+            if len(entry["matches"]) < 3:
+                entry["matches"].append({
+                    "snippet": _make_snippet(row["text"], query),
+                    "source": "transcript",
+                    "chapter_title": None,  # resolved below
+                    "timestamp_seconds": float(row["start_time"]),
+                })
+
+        # Resolve chapter titles for takeaway (timestamped) and transcript
+        # matches, from the chapter each timestamp falls in.
+        if grouped:
+            cursor.execute(
+                "SELECT project_id, title, start_time, end_time FROM chapters "
+                "WHERE project_id = ANY(%s) ORDER BY project_id, start_time ASC",
+                (list(grouped.keys()),),
+            )
+            chapters_by_project: Dict[str, List[Dict[str, Any]]] = {}
+            for row in cursor.fetchall():
+                chapters_by_project.setdefault(row["project_id"], []).append(row)
+            for pid, entry in grouped.items():
+                chapters = chapters_by_project.get(pid, [])
+                for match in entry["matches"]:
+                    ts = match.get("timestamp_seconds")
+                    if ts is not None and match.get("chapter_title") is None:
+                        match["chapter_title"] = _chapter_title_for_time(chapters, ts)
+
+    results = sorted(grouped.values(), key=lambda e: (-e["match_count"], e["title"]))
+    return results[:20]
+
+
 @app.get("/api/projects/{project_id}")
 async def get_project_details(project_id: str):
     with get_db() as conn:
@@ -343,6 +620,20 @@ async def get_project_details(project_id: str):
             except Exception:
                 exam_note = None
         exam_note_language = summary_row["exam_note_language"] if summary_row and "exam_note_language" in summary_row.keys() and summary_row["exam_note_language"] else None
+        exam_questions = None
+        if summary_row and "exam_questions" in summary_row.keys() and summary_row["exam_questions"]:
+            try:
+                exam_questions = json.loads(summary_row["exam_questions"])
+            except Exception:
+                exam_questions = None
+        exam_questions_language = summary_row["exam_questions_language"] if summary_row and "exam_questions_language" in summary_row.keys() and summary_row["exam_questions_language"] else None
+        mindmap = None
+        if summary_row and "mindmap" in summary_row.keys() and summary_row["mindmap"]:
+            try:
+                mindmap = json.loads(summary_row["mindmap"])
+            except Exception:
+                mindmap = None
+        mindmap_language = summary_row["mindmap_language"] if summary_row and "mindmap_language" in summary_row.keys() and summary_row["mindmap_language"] else None
 
         # Chapters
         cursor.execute("SELECT * FROM chapters WHERE project_id = %s ORDER BY start_time ASC", (project_id,))
@@ -417,6 +708,10 @@ async def get_project_details(project_id: str):
             "summary_language": summary_language,
             "exam_note": exam_note,
             "exam_note_language": exam_note_language,
+            "exam_questions": exam_questions,
+            "exam_questions_language": exam_questions_language,
+            "mindmap": mindmap,
+            "mindmap_language": mindmap_language,
             "chapters": chapters,
             "transcript": transcript,
             "visual_scenes": visual_scenes,
@@ -1040,6 +1335,317 @@ async def get_or_generate_exam_note(
 
     return {"exam_note": note.model_dump(), "exam_note_language": language}
 
+@app.post("/api/projects/{project_id}/exam-questions")
+async def get_or_generate_exam_questions(
+    project_id: str,
+    req: ExamQuestionsRequest,
+    x_gemini_api_key: Optional[str] = Header(None),
+):
+    """Generate (once per language) likely exam questions from the STORED
+    analysis — executive summary, key takeaways, chapters, transcript.
+
+    ONE lightweight Gemini call only; the extraction pipeline is NOT re-run.
+    Language: ``req.summary_language`` if given, else the project's stored
+    ``summary_language`` (or "English"). Same accepted values/validation as
+    the global summary-language setting (400 on unknown values).
+    If questions already exist for the requested language they are returned
+    without calling Gemini; a different language re-generates (one call)
+    and overwrites the stored set.
+    """
+    # Resolve the effective language first (400 on unknown values).
+    if req.summary_language is not None:
+        try:
+            language = normalize_summary_language(req.summary_language)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    else:
+        language = None  # resolved from the stored record below
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM projects WHERE id = %s", (project_id,))
+        proj = cursor.fetchone()
+        if not proj:
+            raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found.")
+        cursor.execute("SELECT * FROM summaries WHERE project_id = %s", (project_id,))
+        summary_row = cursor.fetchone()
+        if not summary_row or not summary_row.get("executive_summary"):
+            raise HTTPException(status_code=404, detail=f"No extracted analysis found for project '{project_id}'.")
+
+        if language is None:
+            stored_lang = summary_row.get("summary_language") if "summary_language" in summary_row.keys() else None
+            try:
+                language = normalize_summary_language(stored_lang)
+            except ValueError:
+                language = DEFAULT_SUMMARY_LANGUAGE
+
+        # Re-use the stored questions when they already match the language.
+        stored_questions = None
+        stored_q_lang = summary_row.get("exam_questions_language") if "exam_questions_language" in summary_row.keys() else None
+        if stored_q_lang == language and summary_row.get("exam_questions"):
+            try:
+                stored_questions = json.loads(summary_row["exam_questions"])
+            except Exception:
+                stored_questions = None
+        if stored_questions is not None:
+            return {"exam_questions": stored_questions, "exam_questions_language": language}
+
+        executive_summary = summary_row["executive_summary"] or ""
+        key_takeaways = json.loads(summary_row["key_takeaways"]) if summary_row.get("key_takeaways") else []
+        cursor.execute("SELECT * FROM chapters WHERE project_id = %s ORDER BY start_time ASC", (project_id,))
+        chapters = [
+            {"title": c["title"], "summary": c["summary"] or "", "start_time": c["start_time"]}
+            for c in cursor.fetchall()
+        ]
+        cursor.execute("SELECT * FROM transcript_segments WHERE project_id = %s ORDER BY start_time ASC", (project_id,))
+        transcript = [{"text": t["text"]} for t in cursor.fetchall()]
+
+    key = x_gemini_api_key or get_api_key()
+    questions = await generate_exam_questions(
+        executive_summary=executive_summary,
+        key_takeaways=key_takeaways,
+        chapters=chapters,
+        transcript=transcript,
+        language=language,
+        api_key=key,
+    )
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+        UPDATE summaries
+        SET exam_questions = %s,
+            exam_questions_language = %s
+        WHERE project_id = %s
+        """, (
+            json.dumps([q.model_dump() for q in questions]),
+            language,
+            project_id,
+        ))
+        conn.commit()
+
+    return {"exam_questions": [q.model_dump() for q in questions], "exam_questions_language": language}
+
+@app.post("/api/projects/{project_id}/mindmap")
+async def get_or_generate_mindmap(
+    project_id: str,
+    req: MindMapRequest,
+    x_gemini_api_key: Optional[str] = Header(None),
+):
+    """Generate (once per language) a mind-map tree from the STORED
+    analysis — lecture title, executive summary, key takeaways, chapters.
+
+    ONE lightweight Gemini call only; the extraction pipeline is NOT re-run.
+    Language: ``req.summary_language`` if given, else the project's stored
+    ``summary_language`` (or "English"). Same accepted values/validation as
+    the global summary-language setting (400 on unknown values).
+    If a map already exists for the requested language it is returned
+    without calling Gemini; a different language re-generates (one call)
+    and overwrites the stored map. A failed Gemini call (or an invalid
+    tree) returns a 500 with a clear error and stores nothing.
+    """
+    # Resolve the effective language first (400 on unknown values).
+    if req.summary_language is not None:
+        try:
+            language = normalize_summary_language(req.summary_language)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    else:
+        language = None  # resolved from the stored record below
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM projects WHERE id = %s", (project_id,))
+        proj = cursor.fetchone()
+        if not proj:
+            raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found.")
+        cursor.execute("SELECT * FROM summaries WHERE project_id = %s", (project_id,))
+        summary_row = cursor.fetchone()
+        if not summary_row or not summary_row.get("executive_summary"):
+            raise HTTPException(status_code=404, detail=f"No extracted analysis found for project '{project_id}'.")
+
+        if language is None:
+            stored_lang = summary_row.get("summary_language") if "summary_language" in summary_row.keys() else None
+            try:
+                language = normalize_summary_language(stored_lang)
+            except ValueError:
+                language = DEFAULT_SUMMARY_LANGUAGE
+
+        # Re-use the stored map when it already matches the language.
+        stored_map = None
+        stored_map_lang = summary_row.get("mindmap_language") if "mindmap_language" in summary_row.keys() else None
+        if stored_map_lang == language and summary_row.get("mindmap"):
+            try:
+                stored_map = json.loads(summary_row["mindmap"])
+            except Exception:
+                stored_map = None
+        if stored_map is not None:
+            return {"mindmap": stored_map, "mindmap_language": language}
+
+        title = proj["title"] or ""
+        executive_summary = summary_row["executive_summary"] or ""
+        key_takeaways = json.loads(summary_row["key_takeaways"]) if summary_row.get("key_takeaways") else []
+        cursor.execute("SELECT * FROM chapters WHERE project_id = %s ORDER BY start_time ASC", (project_id,))
+        chapters = [
+            {"title": c["title"], "summary": c["summary"] or "", "start_time": c["start_time"]}
+            for c in cursor.fetchall()
+        ]
+
+    key = x_gemini_api_key or get_api_key()
+    try:
+        tree = await generate_mindmap(
+            title=title,
+            executive_summary=executive_summary,
+            key_takeaways=key_takeaways,
+            chapters=chapters,
+            language=language,
+            api_key=key,
+        )
+    except HTTPException as e:
+        # A Gemini failure (401/502 from the service, or an invalid tree)
+        # is a generation failure: 500, clear message, nothing stored.
+        raise HTTPException(
+            status_code=500,
+            detail=f"Mind-map generation failed: {e.detail}",
+        )
+    except Exception as e:
+        logger.warning(f"[VYORA AI] Mind-map generation failed for project {project_id}: {sanitize_error_message(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail="Mind-map generation failed — the AI service is unavailable. Please try again in a moment.",
+        )
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+        UPDATE summaries
+        SET mindmap = %s,
+            mindmap_language = %s
+        WHERE project_id = %s
+        """, (
+            json.dumps(tree.model_dump()),
+            language,
+            project_id,
+        ))
+        conn.commit()
+
+    return {"mindmap": tree.model_dump(), "mindmap_language": language}
+
+@app.post("/api/projects/{project_id}/doubt")
+async def explain_project_doubt(
+    project_id: str,
+    req: DoubtRequest,
+    x_gemini_api_key: Optional[str] = Header(None),
+):
+    """Re-explain one specific part the user did not understand
+    ("Samajh nahi aaya" button on a chapter, takeaway, or transcript line).
+
+    ONE lightweight Gemini call only; the extraction pipeline is NOT re-run
+    and nothing is stored — the explanation is generated on demand and
+    returned directly as {explanation, language}. The surrounding
+    transcript lines (near the timestamp, or inside the matching chapter)
+    and the chapter the timestamp falls in are pulled from the stored
+    analysis and passed to Gemini as context, so the re-explanation stays
+    accurate to this lecture. A failed Gemini call becomes a clean 502
+    with a friendly message, never a stack trace.
+    """
+    if not req.text or not req.text.strip():
+        raise HTTPException(status_code=400, detail="Text to explain is required.")
+
+    # Resolve the effective language first (400 on unknown values).
+    raw_language = req.summary_language if req.summary_language is not None else req.language
+    if raw_language is not None:
+        try:
+            language = normalize_summary_language(raw_language)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    else:
+        language = None  # resolved from the stored record below
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM projects WHERE id = %s", (project_id,))
+        proj = cursor.fetchone()
+        if not proj:
+            raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found.")
+        cursor.execute("SELECT * FROM summaries WHERE project_id = %s", (project_id,))
+        summary_row = cursor.fetchone()
+        if not summary_row or not summary_row.get("executive_summary"):
+            raise HTTPException(status_code=404, detail=f"No extracted analysis found for project '{project_id}'.")
+
+        if language is None:
+            stored_lang = summary_row.get("summary_language") if "summary_language" in summary_row.keys() else None
+            try:
+                language = normalize_summary_language(stored_lang)
+            except ValueError:
+                language = DEFAULT_SUMMARY_LANGUAGE
+
+        # --- Gather surrounding context from the stored analysis. ---
+        cursor.execute("SELECT * FROM chapters WHERE project_id = %s ORDER BY start_time ASC", (project_id,))
+        chapters = [dict(c) for c in cursor.fetchall()]
+        cursor.execute("SELECT * FROM transcript_segments WHERE project_id = %s ORDER BY start_time ASC", (project_id,))
+        transcript = [dict(t) for t in cursor.fetchall()]
+
+    text = req.text.strip()
+    ts = req.timestamp_seconds
+
+    # The chapter the timestamp falls in (or, without a timestamp, the
+    # chapter whose title/summary the text looks like it came from).
+    chapter = None
+    if ts is not None:
+        for c in chapters:
+            if c["start_time"] <= ts < c["end_time"]:
+                chapter = c
+                break
+    if chapter is None:
+        probe = text[:80].lower()
+        for c in chapters:
+            hay = f"{c.get('title') or ''} {c.get('summary') or ''}".lower()
+            if probe and (probe in hay or (c.get("title") or "").lower() in probe):
+                chapter = c
+                break
+
+    # Transcript lines near the timestamp (±90s), or inside the matched
+    # chapter, else the opening lines as a last resort.
+    if ts is not None:
+        nearby = [t for t in transcript if abs(t["start_time"] - ts) <= 90]
+    elif chapter is not None:
+        nearby = [t for t in transcript if chapter["start_time"] <= t["start_time"] < chapter["end_time"]]
+    else:
+        nearby = transcript[:5]
+    nearby = nearby[:12]
+
+    context_parts = []
+    if chapter is not None:
+        context_parts.append(
+            f"CHAPTER: {chapter.get('title') or ''} — {chapter.get('summary') or ''}"
+        )
+    if nearby:
+        lines = "\n".join(
+            f"[{t.get('start_time_formatted') or ''}] {t.get('text') or ''}" for t in nearby
+        )
+        context_parts.append(f"TRANSCRIPT (near this part):\n{lines}")
+    context = "\n\n".join(context_parts)[:4000]
+
+    key = x_gemini_api_key or get_api_key()
+    try:
+        explanation = await explain_doubt(
+            text=text,
+            context=context,
+            language=language,
+            api_key=key,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.warning(f"[VYORA AI] Doubt explanation failed for project {project_id}: {sanitize_error_message(e)}")
+        raise HTTPException(
+            status_code=502,
+            detail="Couldn't explain this part right now — the AI service is unavailable. Please try again in a moment.",
+        )
+
+    return {"explanation": explanation, "language": language}
+
 @app.post("/api/chat", response_model=ChatResponse)
 async def chat_with_media(
     req: ChatRequest,
@@ -1112,6 +1718,110 @@ async def get_project_quiz(project_id: str):
             detail="No quiz has been generated for this project yet.",
         )
     return quiz
+
+# ----------------- Flashcards (Batch 2 feature 3: KEYS -> FLASHCARD) -----------------
+@app.post("/api/projects/{project_id}/flashcards", response_model=Flashcard, status_code=201)
+async def create_project_flashcard(
+    project_id: str,
+    req: FlashcardCreateRequest,
+    x_gemini_api_key: Optional[str] = Header(None),
+):
+    """Make one Q&A flashcard from a key takeaway and store it.
+
+    ONE Gemini call turns the takeaway (+ the chapter it came from) into a
+    question/prompt (front) and a concise answer (back), written in the
+    requested summary language. If Gemini is unavailable a deterministic
+    cloze-style card is stored instead, so creation never fails on model
+    trouble. The extraction pipeline is NOT re-run.
+    """
+    takeaway_text = (req.takeaway_text or "").strip()
+    if not takeaway_text:
+        raise HTTPException(status_code=400, detail="takeaway_text must not be empty.")
+
+    # Resolve the effective language first (400 on unknown values).
+    # Explicit request language wins; else the project's stored
+    # summary_language; else English.
+    requested = req.language if req.language is not None else req.summary_language
+    language = None
+    if requested is not None:
+        try:
+            language = normalize_summary_language(requested)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id FROM projects WHERE id = %s", (project_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Project not found")
+        if language is None:
+            cursor.execute(
+                "SELECT summary_language FROM summaries WHERE project_id = %s",
+                (project_id,),
+            )
+            row = cursor.fetchone()
+            stored_lang = row["summary_language"] if row and "summary_language" in row.keys() else None
+            try:
+                language = normalize_summary_language(stored_lang)
+            except ValueError:
+                language = DEFAULT_SUMMARY_LANGUAGE
+
+        # Chapter context: the chapter the takeaway's timestamp falls in
+        # (or the first chapter when no timestamp is given) — grounds the
+        # card without re-running extraction.
+        chapter_context = ""
+        cursor.execute(
+            "SELECT title, summary, start_time, end_time FROM chapters "
+            "WHERE project_id = %s ORDER BY start_time ASC",
+            (project_id,),
+        )
+        chapters = cursor.fetchall()
+        if chapters:
+            chosen = chapters[0]
+            if req.timestamp_seconds is not None:
+                for ch in chapters:
+                    if ch["start_time"] <= req.timestamp_seconds < ch["end_time"]:
+                        chosen = ch
+                        break
+            chapter_context = f"{chosen['title']}: {chosen['summary'] or ''}"[:400]
+
+    key = x_gemini_api_key
+    content = await build_flashcard(
+        takeaway_text=takeaway_text,
+        chapter_context=chapter_context,
+        language=language,
+        api_key=key,
+    )
+    return save_flashcard(
+        project_id=project_id,
+        content=content,
+        takeaway_text=takeaway_text,
+        timestamp_seconds=req.timestamp_seconds,
+    )
+
+
+@app.get("/api/projects/{project_id}/flashcards", response_model=List[Flashcard])
+async def list_project_flashcards(project_id: str):
+    """List all flashcards for a project, newest first (empty list if none)."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id FROM projects WHERE id = %s", (project_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Project not found")
+    return get_flashcards(project_id)
+
+
+@app.delete("/api/projects/{project_id}/flashcards/{card_id}")
+async def delete_project_flashcard(project_id: str, card_id: str):
+    """Delete one flashcard (404 when the card does not exist for this project)."""
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id FROM projects WHERE id = %s", (project_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Project not found")
+    if not delete_flashcard(project_id, card_id):
+        raise HTTPException(status_code=404, detail="Flashcard not found")
+    return {"success": True}
 
 @app.api_route("/api/media/{file_id}", methods=["GET", "HEAD"])
 @app.api_route("/api/stream/{file_id}", methods=["GET", "HEAD"])

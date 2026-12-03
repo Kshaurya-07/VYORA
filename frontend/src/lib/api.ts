@@ -8,6 +8,10 @@ import {
   TranscriptSegment,
   Quiz,
   ExamNote,
+  ExamQuestion,
+  DoubtResponse,
+  Flashcard,
+  MindMap,
 } from './types';
 import { KnowledgeGraphNode, KnowledgeGraphLink } from '../components/3d/KnowledgeMap3D';
 import { getSummaryLanguage } from '../components/LanguagePicker';
@@ -447,8 +451,7 @@ export async function localizeProject(projectId: string, language: string): Prom
 export async function generateExamNote(
   projectId: string,
   language?: string
-): Promise<{ exam_note: ExamNote; exam_note_language?: string }> {
-  const key = getStoredApiKey();
+): Promise<{ exam_note: ExamNote; exam_note_language?: string }> {  const key = getStoredApiKey();
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (key) headers['X-Gemini-Api-Key'] = key;
 
@@ -465,6 +468,95 @@ export async function generateExamNote(
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Exam note generation failed' }));
     throw new Error(err.detail || 'Exam note generation failed');
+  }
+
+  return await res.json();
+}
+
+export async function generateExamQuestions(
+  projectId: string,
+  language?: string
+): Promise<{ exam_questions: ExamQuestion[]; exam_questions_language?: string }> {
+  const key = getStoredApiKey();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (key) headers['X-Gemini-Api-Key'] = key;
+
+  const res = await fetch(`${API_BASE}/projects/${projectId}/exam-questions`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      // Global summary-language setting; defaults to it when not passed.
+      summary_language: language || getSummaryLanguage(),
+      api_key: key || undefined,
+    }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Exam questions generation failed' }));
+    throw new Error(err.detail || 'Exam questions generation failed');
+  }
+
+  return await res.json();
+}
+
+export async function generateMindMap(
+  projectId: string,
+  language?: string
+): Promise<{ mindmap: MindMap; mindmap_language?: string }> {
+  const key = getStoredApiKey();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (key) headers['X-Gemini-Api-Key'] = key;
+
+  const res = await fetch(`${API_BASE}/projects/${projectId}/mindmap`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      // Global summary-language setting; defaults to it when not passed.
+      summary_language: language || getSummaryLanguage(),
+      api_key: key || undefined,
+    }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Mind-map generation failed' }));
+    throw new Error(err.detail || 'Mind-map generation failed');
+  }
+
+  return await res.json();
+}
+
+/** Re-explain one part (chapter, takeaway, or transcript line) in simple words. */
+export async function askDoubt(
+  projectId: string,
+  text: string,
+  timestampSeconds?: number,
+  language?: string
+): Promise<DoubtResponse> {
+  const key = getStoredApiKey();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (key) headers['X-Gemini-Api-Key'] = key;
+
+  const res = await fetch(`${API_BASE}/projects/${projectId}/doubt`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      text,
+      timestamp_seconds: timestampSeconds,
+      // Global summary-language setting; defaults to it when not passed.
+      summary_language: language || getSummaryLanguage(),
+      api_key: key || undefined,
+    }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => null);
+    const detail = err?.detail;
+    // Friendly fallback so the UI never shows a raw status or stack trace.
+    throw new Error(
+      typeof detail === 'string' && detail
+        ? detail
+        : 'Samajh nahi aaya wala explanation abhi nahi mil paya. Please try again in a moment.'
+    );
   }
 
   return await res.json();
@@ -558,6 +650,37 @@ export async function searchTranscript(
   return await res.json();
 }
 
+/* ---------------- Cross-video search (Batch 3 feature 2) ---------------- */
+
+export interface CrossVideoSearchMatch {
+  snippet: string;
+  source: 'title' | 'summary' | 'takeaway' | 'chapter' | 'transcript';
+  chapter_title: string | null;
+  timestamp_seconds: number | null;
+}
+
+export interface CrossVideoSearchResult {
+  project_id: string;
+  title: string;
+  matches: CrossVideoSearchMatch[];
+  match_count?: number;
+}
+
+/** Search across ALL videos (titles, summaries, takeaways, chapters,
+ * transcripts). Returns matches grouped by project, most matches first. */
+export async function searchAllProjects(
+  query: string,
+  language?: string
+): Promise<CrossVideoSearchResult[]> {
+  const params = new URLSearchParams({ q: query });
+  params.set('language', language || getSummaryLanguage());
+  const res = await fetch(`${API_BASE}/projects/search?${params.toString()}`);
+  if (!res.ok) {
+    throw new Error('Search failed');
+  }
+  return await res.json();
+}
+
 export async function askMediaQuestion(
   fileId: string,
   message: string,
@@ -617,4 +740,49 @@ export async function generateQuiz(projectId: string, numQuestions: number = 8):
   }
 
   return await res.json();
+}
+
+/* ---------------- Flashcards (Batch 2 feature 3: KEYS -> FLASHCARD) ---------------- */
+
+export async function fetchFlashcards(projectId: string): Promise<Flashcard[]> {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/flashcards`);
+  if (res.status === 404) return [];
+  if (!res.ok) throw new Error('Failed to load flashcards');
+  return await res.json();
+}
+
+export async function createFlashcard(
+  projectId: string,
+  takeawayText: string,
+  timestampSeconds?: number,
+  language?: string
+): Promise<Flashcard> {
+  const key = getStoredApiKey();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (key) headers['X-Gemini-Api-Key'] = key;
+
+  const res = await fetch(`${API_BASE}/projects/${projectId}/flashcards`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      takeaway_text: takeawayText,
+      timestamp_seconds: timestampSeconds,
+      // Global summary-language setting; defaults to it when not passed.
+      language: language || getSummaryLanguage(),
+    }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Flashcard creation failed' }));
+    throw new Error(err.detail || 'Flashcard creation failed');
+  }
+
+  return await res.json();
+}
+
+export async function deleteFlashcard(projectId: string, cardId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/flashcards/${cardId}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) throw new Error('Failed to delete flashcard');
 }

@@ -7,7 +7,7 @@ import asyncio
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Any, Optional, Callable
+from typing import Dict, Any, Optional, Callable, List
 
 logger = logging.getLogger("vyora.extractor")
 
@@ -37,6 +37,11 @@ from app.models.schemas import (
     SentimentAndTone,
     LocalizedSummaryExtraction,
     ExamNote,
+    ExamQuestion,
+    ExamQuestionsResult,
+    MindMap,
+    MindMapGenerationResult,
+    prune_mindmap,
     DEFAULT_SUMMARY_LANGUAGE,
     SUMMARY_LANGUAGE_DESCRIPTIONS,
     normalize_summary_language,
@@ -827,6 +832,320 @@ async def generate_exam_note(
     except Exception as e:
         logger.warning(f"[VYORA AI] Exam-note image step skipped: {sanitize_error_message(e)}")
     return parsed
+
+
+async def generate_exam_questions(
+    executive_summary: str,
+    key_takeaways: Any,
+    chapters: Any,
+    transcript: Any,
+    language: str,
+    api_key: Optional[str] = None,
+) -> List[ExamQuestion]:
+    """Generate likely exam questions from the STORED analysis.
+
+    ONE lightweight Gemini text call only — the extraction pipeline is NOT
+    re-run. Used by POST /api/projects/{id}/exam-questions. Produces 8-10
+    questions in the requested summary language, each with a one-line
+    answer, a likely marks weight (2, 5 or 10), the chapter/topic it comes
+    from, and — when known — the timestamp where that topic is discussed.
+    """
+    try:
+        lang = normalize_summary_language(language)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    resolved_key = get_api_key(api_key)
+    if not resolved_key or not resolved_key.strip():
+        raise HTTPException(
+            status_code=401,
+            detail="Google Gemini API Key is required. Please set GEMINI_API_KEY in environment or configure it in Settings."
+        )
+
+    lang_desc = SUMMARY_LANGUAGE_DESCRIPTIONS.get(lang, lang)
+    takeaway_texts = [
+        (t.text if hasattr(t, "text") else str(t)) for t in (key_takeaways or [])
+    ]
+
+    def _get(item: Any, key: str, default: str = "") -> str:
+        if isinstance(item, dict):
+            return str(item.get(key) or default)
+        return str(getattr(item, key, default) or default)
+
+    def _get_num(item: Any, key: str) -> Optional[float]:
+        raw = item.get(key) if isinstance(item, dict) else getattr(item, key, None)
+        try:
+            return float(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    chapter_lines = []
+    for c in (chapters or []):
+        start = _get_num(c, "start_time")
+        start_label = f" (starts at {start:.0f}s)" if start is not None else ""
+        chapter_lines.append(f"- {_get(c, 'title')}{start_label}: {_get(c, 'summary')}")
+    transcript_text = " ".join(_get(t, "text") for t in (transcript or []))
+
+    # Keep the source compact so the single call stays fast and cheap.
+    source_parts = [
+        f"EXECUTIVE SUMMARY:\n{executive_summary or ''}",
+        "KEY TAKEAWAYS:\n" + ("\n".join(f"- {t}" for t in takeaway_texts) if takeaway_texts else "- (none)"),
+        "CHAPTERS:\n" + ("\n".join(chapter_lines) if chapter_lines else "- (none)"),
+        f"TRANSCRIPT (excerpt):\n{transcript_text[:8000]}",
+    ]
+    source_text = "\n\n".join(source_parts)[:12000]
+
+    model, _selection_mode, _ = get_active_model_selection(api_key=resolved_key)
+    client = genai.Client(
+        api_key=resolved_key.strip(),
+        http_options=types.HttpOptions(timeout=60000),
+    )
+
+    safe_schema = sanitize_schema_for_gemini_api(ExamQuestionsResult)
+    is_compat, compat_msg = validate_schema_compatibility(safe_schema)
+    if not is_compat:
+        raise HTTPException(status_code=500, detail=f"Schema validation error for exam questions: {compat_msg}")
+
+    prompt = (
+        f"Write 8-10 likely exam questions in {lang_desc} from the lecture material below. "
+        "These are the questions a student is most likely to be asked in an exam on this lecture. "
+        "Mix short questions and long questions: use 'marks' 2 for short one-line questions, "
+        "5 for medium explain/describe questions, and 10 for the big, most important questions. "
+        "Spread the questions across the chapters — do not take them all from one chapter.\n"
+        "For each question:\n"
+        "- 'question': the exam question, written the way it would appear in a question paper.\n"
+        "- 'answer': a ONE-LINE answer (the core point, not a full essay).\n"
+        "- 'marks': 2, 5 or 10 — the likely marks weight.\n"
+        "- 'chapter': the name of the chapter/topic the question comes from (use the chapter titles given below).\n"
+        "- 'timestamp_seconds': the second where that topic is discussed in the video "
+        "(use the chapter start time given below; null only if you genuinely cannot place it).\n\n"
+        f"{source_text}"
+    )
+
+    gen_config = types.GenerateContentConfig(
+        system_instruction=(
+            "You are an expert exam-prep tutor for VYORA AI. "
+            "Turn lecture material into the most likely exam questions, each with a one-line answer. "
+            "Respond ONLY with valid JSON matching the schema."
+        ),
+        response_mime_type="application/json",
+        response_schema=safe_schema,
+        temperature=0.2,
+        max_output_tokens=4096,
+        safety_settings=STANDARD_SAFETY_SETTINGS,
+    )
+    response = await asyncio.to_thread(
+        client.models.generate_content,
+        model=model,
+        contents=prompt,
+        config=gen_config,
+    )
+    parsed = parse_structured_gemini_response(
+        response=response,
+        schema_model=ExamQuestionsResult,
+        stage_name="EXAM_QUESTIONS",
+        model_name=model,
+    )
+    if not isinstance(parsed, ExamQuestionsResult):
+        parsed = ExamQuestionsResult(**parsed)
+    return parsed.questions
+
+
+async def generate_mindmap(
+    title: str,
+    executive_summary: str,
+    key_takeaways: Any,
+    chapters: Any,
+    language: str,
+    api_key: Optional[str] = None,
+) -> MindMap:
+    """Generate a mind-map tree from the STORED analysis.
+
+    ONE lightweight Gemini text call only — the extraction pipeline is NOT
+    re-run. Used by POST /api/projects/{id}/mindmap. The tree is built
+    from the lecture title (root), chapters, key takeaways and executive
+    summary, in the requested summary language: central topic -> main
+    chapters/concepts -> sub-points -> detail points (max 3 levels below
+    the root, max ~20 nodes, labels of at most 6 words). Chapter nodes
+    carry the chapter start time so the frontend can seek on click.
+
+    Raises HTTPException (401 no key / 502 bad Gemini response) on
+    failure; the caller turns failures into a 500 and stores nothing.
+    """
+    try:
+        lang = normalize_summary_language(language)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    resolved_key = get_api_key(api_key)
+    if not resolved_key or not resolved_key.strip():
+        raise HTTPException(
+            status_code=401,
+            detail="Google Gemini API Key is required. Please set GEMINI_API_KEY in environment or configure it in Settings."
+        )
+
+    lang_desc = SUMMARY_LANGUAGE_DESCRIPTIONS.get(lang, lang)
+    takeaway_texts = [
+        (t.text if hasattr(t, "text") else str(t)) for t in (key_takeaways or [])
+    ]
+
+    def _get(item: Any, key: str, default: str = "") -> str:
+        if isinstance(item, dict):
+            return str(item.get(key) or default)
+        return str(getattr(item, key, default) or default)
+
+    def _get_num(item: Any, key: str) -> Optional[float]:
+        raw = item.get(key) if isinstance(item, dict) else getattr(item, key, None)
+        try:
+            return float(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    chapter_lines = []
+    for c in (chapters or []):
+        start = _get_num(c, "start_time")
+        start_label = f" (starts at {start:.0f}s)" if start is not None else ""
+        chapter_lines.append(f"- {_get(c, 'title')}{start_label}: {_get(c, 'summary')}")
+
+    # Keep the source compact so the single call stays fast and cheap.
+    source_parts = [
+        f"LECTURE TITLE:\n{title or ''}",
+        f"EXECUTIVE SUMMARY:\n{executive_summary or ''}",
+        "KEY TAKEAWAYS:\n" + ("\n".join(f"- {t}" for t in takeaway_texts) if takeaway_texts else "- (none)"),
+        "CHAPTERS:\n" + ("\n".join(chapter_lines) if chapter_lines else "- (none)"),
+    ]
+    source_text = "\n\n".join(source_parts)[:12000]
+
+    model, _selection_mode, _ = get_active_model_selection(api_key=resolved_key)
+    client = genai.Client(
+        api_key=resolved_key.strip(),
+        http_options=types.HttpOptions(timeout=60000),
+    )
+
+    safe_schema = sanitize_schema_for_gemini_api(MindMapGenerationResult)
+    is_compat, compat_msg = validate_schema_compatibility(safe_schema)
+    if not is_compat:
+        raise HTTPException(status_code=500, detail=f"Schema validation error for mind-map: {compat_msg}")
+
+    prompt = (
+        f"Build a mind-map tree in {lang_desc} from the lecture material below. "
+        "The root is the central topic (the lecture title). "
+        "Its children are the main chapters/concepts (one per chapter where possible, at most 7). "
+        "Each main node has 2-4 sub-points, and a sub-point may have 1-3 detail points. "
+        "Keep the whole tree small: at most 3 levels below the root and at most 20 nodes in total. "
+        "Every label must be SHORT — at most 6 words. "
+        "On every node that corresponds to a chapter, set 'timestamp_seconds' to that chapter's start time "
+        "(given below); leave it null only when the node does not map to a chapter.\n\n"
+        f"{source_text}"
+    )
+
+    gen_config = types.GenerateContentConfig(
+        system_instruction=(
+            "You are an expert tutor for VYORA AI. "
+            "Turn lecture material into a compact mind-map tree: central topic, main concepts, sub-points. "
+            "Respond ONLY with valid JSON matching the schema."
+        ),
+        response_mime_type="application/json",
+        response_schema=safe_schema,
+        temperature=0.2,
+        max_output_tokens=4096,
+        safety_settings=STANDARD_SAFETY_SETTINGS,
+    )
+    response = await asyncio.to_thread(
+        client.models.generate_content,
+        model=model,
+        contents=prompt,
+        config=gen_config,
+    )
+    parsed = parse_structured_gemini_response(
+        response=response,
+        schema_model=MindMapGenerationResult,
+        stage_name="MINDMAP",
+        model_name=model,
+    )
+    if not isinstance(parsed, MindMapGenerationResult):
+        parsed = MindMapGenerationResult(**parsed)
+    tree = prune_mindmap(parsed.to_mindmap())
+    if not tree.root or not tree.children:
+        raise HTTPException(
+            status_code=502,
+            detail="Gemini returned an empty mind-map. Please try generating it again.",
+        )
+    return tree
+
+
+async def explain_doubt(
+    text: str,
+    context: str = "",
+    language: str = DEFAULT_SUMMARY_LANGUAGE,
+    api_key: Optional[str] = None,
+) -> str:
+    """Re-explain one specific part of a lecture in SIMPLE words.
+
+    ONE lightweight Gemini text call only — the extraction pipeline is NOT
+    re-run. Used by POST /api/projects/{id}/doubt ("Samajh nahi aaya" button).
+    ``text`` is the part the user did not understand (a chapter title/summary,
+    a takeaway, or a transcript line); ``context`` is the surrounding
+    transcript/chapter material the endpoint pulled from the stored analysis.
+    Returns 3-5 short, beginner-friendly lines in the requested language.
+    Raises HTTPException(502) when Gemini returns nothing usable; other
+    Gemini errors propagate so the endpoint can turn them into a clean 502.
+    """
+    try:
+        lang = normalize_summary_language(language)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    resolved_key = get_api_key(api_key)
+    if not resolved_key or not resolved_key.strip():
+        raise HTTPException(
+            status_code=401,
+            detail="Google Gemini API Key is required. Please set GEMINI_API_KEY in environment or configure it in Settings."
+        )
+
+    lang_desc = SUMMARY_LANGUAGE_DESCRIPTIONS.get(lang, lang)
+
+    model, _selection_mode, _ = get_active_model_selection(api_key=resolved_key)
+    client = genai.Client(
+        api_key=resolved_key.strip(),
+        http_options=types.HttpOptions(timeout=60000),
+    )
+
+    prompt = (
+        "A student did not understand this part of a lecture. Re-explain it in SIMPLE, "
+        "beginner-friendly words, in "
+        f"{lang_desc}. Use a small everyday example if it helps. "
+        "Keep it SHORT: 3-5 short lines only, plain lines (no headings, no bullet list, no extra sections). "
+        "Stick to what the context below says — do not invent facts, formulas, or examples "
+        "that are not supported by it. If the context does not cover the part, say so in one line "
+        "and give the simplest general meaning.\n\n"
+        f"PART THE STUDENT DID NOT UNDERSTAND:\n{text}\n\n"
+        f"SURROUNDING CONTEXT FROM THE LECTURE:\n{context or '(no surrounding context available)'}"
+    )
+
+    gen_config = types.GenerateContentConfig(
+        system_instruction=(
+            "You are a patient, friendly tutor for VYORA AI. "
+            "Explain lecture material in the simplest possible words for a beginner student. "
+            "Respond with plain text only — 3-5 short lines, no markdown headings, no lists."
+        ),
+        temperature=0.3,
+        max_output_tokens=1024,
+        safety_settings=STANDARD_SAFETY_SETTINGS,
+    )
+    response = await asyncio.to_thread(
+        client.models.generate_content,
+        model=model,
+        contents=prompt,
+        config=gen_config,
+    )
+    explanation = get_response_text(response).strip()
+    if not explanation:
+        raise HTTPException(
+            status_code=502,
+            detail="Gemini returned an empty explanation. Please try again.",
+        )
+    return explanation
 
 
 async def extract_media_knowledge(

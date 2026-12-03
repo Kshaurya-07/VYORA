@@ -1,7 +1,12 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { MediaAnalysisResult, KeyTakeaway, ExamNote, Note, Bookmark, Quiz } from '../../lib/types';
+import { MediaAnalysisResult, KeyTakeaway, ExamNote, ExamQuestion, Note, Bookmark, Quiz, Flashcard, MindMap } from '../../lib/types';
 import { VideoPlayer, VideoPlayerHandle, formatTimestamp, parseTimestamp } from '../VideoPlayer';
 import { QuizPanel } from '../QuizPanel';
+import { FlashcardsPanel } from '../Flashcards';
+import { DoubtButton } from '../DoubtButton';
+import { AudioPlayer } from '../AudioPlayer';
+import { ExamMode } from '../ExamMode';
+import { MindMapDiagram } from '../MindMap';
 import { ChapterDetailModal, TakeawayContextModal, TakeawayChapterRef } from '../ChapterDetailModal';
 import { SpatialTimeline3D } from '../3d/SpatialTimeline3D';
 import { KnowledgeMap3D, KnowledgeGraphNode, KnowledgeGraphLink } from '../3d/KnowledgeMap3D';
@@ -16,6 +21,11 @@ import {
   fetchQuiz,
   localizeProject,
   generateExamNote,
+  generateExamQuestions,
+  generateMindMap,
+  fetchFlashcards,
+  createFlashcard,
+  deleteFlashcard,
 } from '../../lib/api';
 import { LanguagePicker, getSummaryLanguage, getSummaryLanguageLabel } from '../LanguagePicker';
 import {
@@ -33,6 +43,10 @@ interface WorkspacePageProps {
   onBack: () => void;
   onOpenSettings: () => void;
   hasApiKey: boolean;
+  /** From cross-video search: jump the player here once the workspace opens. */
+  initialSeekSeconds?: number | null;
+  /** Called after the initial seek is applied, so it does not repeat. */
+  onInitialSeekConsumed?: () => void;
 }
 
 export const WorkspacePage: React.FC<WorkspacePageProps> = ({
@@ -40,12 +54,14 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   onBack,
   onOpenSettings,
   hasApiKey,
+  initialSeekSeconds,
+  onInitialSeekConsumed,
 }) => {
   const [currentTime, setCurrentTime] = useState(0);
   const playerRef = useRef<VideoPlayerHandle>(null);
 
-  // Active underlined text tab: Chapters | Transcript | Q&A | Quiz | Map | Notes
-  const [activeTab, setActiveTab] = useState<'chapters' | 'transcript' | 'qa' | 'quiz' | 'map' | 'notes'>('chapters');
+  // Active underlined text tab: Chapters | Transcript | Q&A | Quiz | Flashcards | Exam Mode | Map | Notes | Mind-map
+  const [activeTab, setActiveTab] = useState<'chapters' | 'transcript' | 'qa' | 'quiz' | 'flashcards' | 'exam' | 'map' | 'notes' | 'mindmap'>('chapters');
   const [transcriptSearch, setTranscriptSearch] = useState('');
 
   // Localized summary (global language setting, shared via localStorage)
@@ -104,6 +120,65 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     }
   };
 
+  // Exam Mode — likely exam questions (Exam Mode tab). Generated once per
+  // language and stored on the project; answers stay hidden until tapped.
+  const [examQuestions, setExamQuestions] = useState<ExamQuestion[] | undefined>(
+    analysis.exam_questions
+  );
+  const [examQuestionsLanguage, setExamQuestionsLanguage] = useState<string | undefined>(
+    analysis.exam_questions_language
+  );
+  const [isGeneratingExamQuestions, setIsGeneratingExamQuestions] = useState(false);
+  const [examQuestionsError, setExamQuestionsError] = useState<string | null>(null);
+
+  const handleGenerateExamQuestions = async (language: string) => {
+    setIsGeneratingExamQuestions(true);
+    setExamQuestionsError(null);
+    try {
+      const res = await generateExamQuestions(analysis.file_id, language);
+      setExamQuestions(res.exam_questions);
+      setExamQuestionsLanguage(res.exam_questions_language || language);
+    } catch (err: any) {
+      setExamQuestionsError(err.message || 'Failed to generate exam questions.');
+    } finally {
+      setIsGeneratingExamQuestions(false);
+    }
+  };
+
+  // Seek to where an exam question's topic is discussed: its own timestamp
+  // when known, else the start of the chapter it comes from.
+  const handleExamQuestionSeek = (q: ExamQuestion) => {
+    if (q.timestamp_seconds != null) {
+      handleSeek(q.timestamp_seconds);
+      return;
+    }
+    const chapter = analysis.chapters.find((c) => c.title === q.chapter);
+    if (chapter) handleSeek(chapter.start_time);
+  };
+
+  // Mind-map (Batch 3 feature 3) — branching tree of the whole lecture.
+  // Generated once per language and stored on the project.
+  const [mindmap, setMindmap] = useState<MindMap | undefined>(analysis.mindmap);
+  const [mindmapLanguage, setMindmapLanguage] = useState<string | undefined>(
+    analysis.mindmap_language
+  );
+  const [isGeneratingMindMap, setIsGeneratingMindMap] = useState(false);
+  const [mindmapError, setMindmapError] = useState<string | null>(null);
+
+  const handleGenerateMindMap = async (language: string) => {
+    setIsGeneratingMindMap(true);
+    setMindmapError(null);
+    try {
+      const res = await generateMindMap(analysis.file_id, language);
+      setMindmap(res.mindmap);
+      setMindmapLanguage(res.mindmap_language || language);
+    } catch (err: any) {
+      setMindmapError(err.message || 'Failed to generate mind-map.');
+    } finally {
+      setIsGeneratingMindMap(false);
+    }
+  };
+
   const handleSummaryLanguageChange = async (code: string) => {
     setSummaryLanguage(code);
     // English is the base text — nothing to fetch for the summary.
@@ -142,6 +217,14 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     if (examNote && examNoteLanguage && examNoteLanguage !== code) {
       void handleGenerateExamNote(code);
     }
+    // Keep the exam questions in the global language too.
+    if (examQuestions && examQuestionsLanguage && examQuestionsLanguage !== code) {
+      void handleGenerateExamQuestions(code);
+    }
+    // Keep the mind-map in the global language too.
+    if (mindmap && mindmapLanguage && mindmapLanguage !== code) {
+      void handleGenerateMindMap(code);
+    }
   };
 
   // If the global language is not English and this analysis has no localized
@@ -153,6 +236,48 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     // Mount-only: the picker drives later changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Flashcards (Batch 2 feature 3: KEYS -> FLASHCARD) — cards made from
+  // key takeaways; newest first from the backend.
+  const [flashcards, setFlashcards] = useState<Flashcard[]>([]);
+  const [flashcardBusyIdx, setFlashcardBusyIdx] = useState<number | null>(null);
+  const [flashcardDoneIdx, setFlashcardDoneIdx] = useState<number | null>(null);
+  const flashcardDoneTimerRef = useRef<number | null>(null);
+
+  const handleMakeFlashcard = async (takeaway: KeyTakeaway, idx: number) => {
+    if (flashcardBusyIdx !== null) return;
+    setFlashcardBusyIdx(idx);
+    setFlashcardDoneIdx(null);
+    try {
+      const card = await createFlashcard(
+        analysis.file_id,
+        takeaway.text,
+        takeaway.timestamp_seconds,
+        summaryLanguage
+      );
+      setFlashcards((prev) => [card, ...prev]);
+      setFlashcardDoneIdx(idx);
+      if (flashcardDoneTimerRef.current !== null) {
+        window.clearTimeout(flashcardDoneTimerRef.current);
+      }
+      flashcardDoneTimerRef.current = window.setTimeout(() => {
+        setFlashcardDoneIdx(null);
+      }, 4000);
+    } catch (err) {
+      console.error('Failed to create flashcard:', err);
+    } finally {
+      setFlashcardBusyIdx(null);
+    }
+  };
+
+  const handleDeleteFlashcard = async (cardId: string) => {
+    try {
+      await deleteFlashcard(analysis.file_id, cardId);
+      setFlashcards((prev) => prev.filter((c) => c.id !== cardId));
+    } catch (err) {
+      console.error('Failed to delete flashcard:', err);
+    }
+  };
 
   // Notes and Bookmarks
   const [notes, setNotes] = useState<Note[]>([]);
@@ -183,10 +308,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [isChatLoading, setIsChatLoading] = useState(false);
   const chatBottomRef = useRef<HTMLDivElement>(null);
 
-  // Load notes, bookmarks, and graph
+  // Load notes, bookmarks, flashcards, and graph
   useEffect(() => {
     fetchNotes(analysis.file_id).then(setNotes).catch(() => {});
     fetchBookmarks(analysis.file_id).then(setBookmarks).catch(() => {});
+    fetchFlashcards(analysis.file_id).then(setFlashcards).catch(() => {});
     fetchKnowledgeGraph().then(setGraphData).catch(() => {});
   }, [analysis.file_id]);
 
@@ -201,6 +327,17 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     playerRef.current?.seekTo(seconds);
     setCurrentTime(seconds);
   };
+
+  // Cross-video search: jump to the match timestamp when the workspace
+  // opens from a search result. The player queues the seek (pendingSeek)
+  // if its media is not loaded yet, so one call on mount is enough.
+  useEffect(() => {
+    if (initialSeekSeconds == null) return;
+    handleSeek(initialSeekSeconds);
+    onInitialSeekConsumed?.();
+    // Runs when a new project (or a new pending seek) arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [analysis.file_id, initialSeekSeconds]);
 
   // --- Focused views: chapter detail, takeaway context, fullscreen map ---
   const [selectedChapterIdx, setSelectedChapterIdx] = useState<number | null>(null);
@@ -389,7 +526,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     : analysis.transcript;
 
   const tabs: {
-    id: 'chapters' | 'transcript' | 'qa' | 'quiz' | 'map' | 'notes';
+    id: 'chapters' | 'transcript' | 'qa' | 'quiz' | 'flashcards' | 'exam' | 'map' | 'notes' | 'mindmap';
     label: string;
     count?: number;
     desc: string;
@@ -398,8 +535,11 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     { id: 'transcript' as const, label: 'Transcript', count: analysis.transcript.length, desc: 'Search every spoken word' },
     { id: 'qa' as const, label: 'Q&A', desc: 'Ask anything, get timestamped answers' },
     { id: 'quiz' as const, label: 'Quiz', desc: 'Test yourself on this video' },
+    { id: 'flashcards' as const, label: 'Flashcards', count: flashcards.length, desc: 'Flip through key points as Q&A cards' },
+    { id: 'exam' as const, label: 'Exam Mode', count: examQuestions?.length, desc: 'Likely exam questions, answers hidden until you tap' },
     { id: 'map' as const, label: '3D Map', desc: 'Explore the knowledge topology' },
     { id: 'notes' as const, label: 'Notes', count: notes.length + bookmarks.length, desc: 'Your notes and timestamp bookmarks' },
+    { id: 'mindmap' as const, label: 'Mind-map', desc: 'See the whole lecture as a branching map — click a node to jump there' },
   ];
   const activeTabDef = tabs.find((t) => t.id === activeTab) ?? tabs[0];
 
@@ -420,6 +560,30 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     ? localizedTakeaways!
     : analysis.key_takeaways || [];
   const revisedCount = displayedTakeaways.filter((_, i) => revisedIndices.has(i)).length;
+
+  // Batch 3 — Audio summary: what the Listen buttons read aloud.
+  // When the summary is localized, read the LOCALIZED text (audio must
+  // match the visible text); otherwise the short TL;DR when present, else
+  // the displayed executive summary. Never the whole transcript.
+  const summaryAudioText = showLocalized
+    ? displaySummary
+    : analysis.tldr_short && analysis.tldr_short.trim()
+      ? analysis.tldr_short
+      : displaySummary;
+  // Exam note: flattened to plain spoken text (definitions, concepts,
+  // formulas, must-remember points, likely questions with answers).
+  const examNoteAudioText = useMemo(() => {
+    if (!examNote) return '';
+    const parts: string[] = [];
+    examNote.definitions.forEach((d) => parts.push(`${d.term}: ${d.definition}`));
+    examNote.concepts.forEach((c) => parts.push(`${c.title}: ${c.explanation}`));
+    examNote.formulas.forEach((f) => parts.push(f));
+    examNote.must_remember.forEach((m) => parts.push(m));
+    examNote.likely_questions.forEach((q, i) =>
+      parts.push(`Question ${i + 1}: ${q.question} Answer: ${q.answer}`)
+    );
+    return parts.join(' ');
+  }, [examNote]);
 
   return (
     <div className="space-y-6 p-4 sm:p-6 max-w-7xl mx-auto text-left">
@@ -623,6 +787,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                           {isExpanded ? 'Show less ↑' : 'Read more ↓'}
                         </button>
                       )}
+                      <DoubtButton
+                        projectId={analysis.file_id}
+                        text={`${ch.title}: ${ch.summary}`}
+                        timestampSeconds={ch.start_time}
+                        className="mt-2"
+                      />
 
                       {ch.key_moments && ch.key_moments.length > 0 && (
                         <div className="mt-2.5 pt-2 border-t border-neutral-200 flex flex-wrap gap-2 text-[10px] font-mono text-neutral-500">
@@ -695,6 +865,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                             </span>
                           </div>
                           <p className="text-xs text-neutral-800 leading-relaxed font-sans">{t.text}</p>
+                          <DoubtButton
+                            projectId={analysis.file_id}
+                            text={t.text}
+                            timestampSeconds={t.start_time}
+                            className="mt-2"
+                          />
                         </div>
                       );
                     })
@@ -797,6 +973,28 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               />
             )}
 
+            {/* Tab 3c: Flashcards (Batch 2 feature 3: KEYS -> FLASHCARD) */}
+            {activeTab === 'flashcards' && (
+              <FlashcardsPanel
+                cards={flashcards}
+                onDelete={handleDeleteFlashcard}
+                onSeek={handleSeek}
+              />
+            )}
+
+            {/* Tab 3c: Exam Mode */}
+            {activeTab === 'exam' && (
+              <ExamMode
+                questions={examQuestions}
+                questionsLanguage={examQuestionsLanguage}
+                languageLabel={examQuestionsLanguage}
+                isGenerating={isGeneratingExamQuestions}
+                error={examQuestionsError}
+                onGenerate={() => handleGenerateExamQuestions(summaryLanguage)}
+                onSeek={handleExamQuestionSeek}
+              />
+            )}
+
             {/* Tab 4: 3D Map */}
             {activeTab === 'map' && (
               <div className="space-y-3">
@@ -823,6 +1021,64 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     className="w-full h-[440px]"
                   />
                 </div>
+              </div>
+            )}
+
+            {/* Tab: Mind-map (Batch 3 feature 3) — branching tree of the lecture */}
+            {activeTab === 'mindmap' && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-neutral-950">Mind-map</h3>
+                    <p className="text-xs text-neutral-500 mt-0.5">
+                      The whole lecture as a branching map — central topic, main concepts, sub-points.
+                    </p>
+                  </div>
+                  {mindmap && (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="text-[10px] font-mono text-neutral-400">
+                        in {getSummaryLanguageLabel(mindmapLanguage)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleGenerateMindMap(summaryLanguage)}
+                        disabled={isGeneratingMindMap}
+                        className="px-2.5 py-1 rounded-sm bg-neutral-950 text-white hover:bg-neutral-800 text-[11px] font-mono font-medium disabled:opacity-50 transition-colors cursor-pointer"
+                      >
+                        Regenerate
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {isGeneratingMindMap ? (
+                  <p className="text-xs text-neutral-500 font-mono flex items-center gap-2 py-8">
+                    <span className="w-1.5 h-1.5 rounded-full bg-neutral-950 animate-pulse" />
+                    <span>Generating mind-map in {getSummaryLanguageLabel(summaryLanguage)}...</span>
+                  </p>
+                ) : mindmap ? (
+                  <MindMapDiagram mindmap={mindmap} onSeek={handleSeek} />
+                ) : (
+                  <div className="space-y-3 py-4">
+                    <p className="text-xs text-neutral-600 leading-relaxed">
+                      Get a visual map of this lecture: the central topic in the middle, main
+                      chapters branching out, and sub-points under each. Click any node with a
+                      timestamp to jump straight to that moment in the video.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleGenerateMindMap(summaryLanguage)}
+                      disabled={isGeneratingMindMap}
+                      className="px-4 py-2 rounded-sm bg-neutral-950 text-white hover:bg-neutral-800 text-xs font-mono font-medium disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      Generate mind-map
+                    </button>
+                  </div>
+                )}
+
+                {mindmapError && (
+                  <p className="text-xs text-rose-600 font-mono">{mindmapError}</p>
+                )}
               </div>
             )}
 
@@ -862,6 +1118,14 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     </p>
                   ) : examNote ? (
                     <div className="space-y-4">
+                      {/* Batch 3 — Audio summary: reads the whole exam note aloud. */}
+                      <AudioPlayer
+                        key={`exam-note-${examNoteLanguage || summaryLanguage}-${examNoteAudioText.slice(0, 40)}`}
+                        text={examNoteAudioText}
+                        label="Listen to exam note"
+                        languageCode={examNoteLanguage || summaryLanguage}
+                        variant="dark"
+                      />
                       {examNote.definitions && examNote.definitions.length > 0 && (
                         <div className="space-y-1.5">
                           <h5 className="text-[11px] font-mono font-semibold uppercase tracking-wider text-neutral-400">
@@ -1148,6 +1412,15 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   {displaySummary}
                 </p>
               )}
+              {/* Batch 3 — Audio summary: reads the localized summary when shown, else the TL;DR. */}
+              {!isLocalizing && (
+                <AudioPlayer
+                  key={`summary-${summaryLanguage}-${summaryAudioText.slice(0, 40)}`}
+                  text={summaryAudioText}
+                  languageCode={summaryLanguage}
+                  className="mt-3"
+                />
+              )}
             </div>
 
             {/* Simple words */}
@@ -1181,7 +1454,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     const hasTimestamp = typeof item.timestamp_seconds === 'number';
                     const isMustRemember = item.priority === 'must-remember';
                     return (
-                      <div key={idx} className="flex items-start gap-2 text-xs text-neutral-700 group">
+                      <div key={idx} className="text-xs text-neutral-700 group">
+                        <div className="flex items-start gap-2">
                         <input
                           type="checkbox"
                           checked={isRevised}
@@ -1220,8 +1494,43 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                                 [{formatTimestamp(item.timestamp_seconds!)}]
                               </button>
                             )}
+                            {/* KEYS -> FLASHCARD: turn this takeaway into a flip card */}
+                            <button
+                              type="button"
+                              disabled={flashcardBusyIdx === idx}
+                              onClick={() => {
+                                if (flashcardDoneIdx === idx) {
+                                  setActiveTab('flashcards');
+                                } else {
+                                  void handleMakeFlashcard(item, idx);
+                                }
+                              }}
+                              title={
+                                flashcardDoneIdx === idx
+                                  ? 'Saved — open the Flashcards tab'
+                                  : 'Make a flashcard from this takeaway'
+                              }
+                              className={`shrink-0 font-mono text-[10px] px-1.5 py-px rounded-sm border transition-colors cursor-pointer ${
+                                flashcardDoneIdx === idx
+                                  ? 'bg-neutral-950 text-white border-neutral-950'
+                                  : 'bg-white text-neutral-500 border-neutral-300 hover:border-neutral-950 hover:text-neutral-950'
+                              } disabled:opacity-50 disabled:cursor-wait`}
+                            >
+                              {flashcardBusyIdx === idx
+                                ? 'Making…'
+                                : flashcardDoneIdx === idx
+                                  ? '✓ Saved · View'
+                                  : 'Make flashcard'}
+                            </button>
                           </div>
                         </div>
+                        </div>
+                        <DoubtButton
+                          projectId={analysis.file_id}
+                          text={item.text}
+                          timestampSeconds={item.timestamp_seconds}
+                          className="pl-6 mt-1"
+                        />
                       </div>
                     );
                   })}
@@ -1285,6 +1594,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           }
           quizLoading={chapterQuizLoading}
           hasQuiz={chapterQuiz !== null}
+          projectId={analysis.file_id}
           onSeek={handleSeek}
           onClose={() => setSelectedChapterIdx(null)}
           onGoToQuiz={() => {

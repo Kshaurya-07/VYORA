@@ -51,6 +51,10 @@ export const App: React.FC = () => {
   // Active Project for Workspace
   const [activeAnalysis, setActiveAnalysis] = useState<MediaAnalysisResult | null>(null);
 
+  // Pending seek for cross-video search results: opening a video from a
+  // search match jumps the player to the match timestamp once loaded.
+  const [pendingSeekSeconds, setPendingSeekSeconds] = useState<number | null>(null);
+
   // Sidebar collapsed state
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
 
@@ -209,7 +213,8 @@ export const App: React.FC = () => {
     created_at: new Date().toISOString()
   };
 
-  const handleOpenProject = async (projectId: string) => {
+  const handleOpenProject = async (projectId: string, seekSeconds?: number) => {
+    setPendingSeekSeconds(seekSeconds ?? null);
     if (projectId === 'demo_presentation') {
       setActiveAnalysis(DEFAULT_DEMO_PROJECT);
       setCurrentPage('workspace');
@@ -478,6 +483,8 @@ export const App: React.FC = () => {
                   onBack={() => setCurrentPage('dashboard')}
                   onOpenSettings={() => setIsSettingsOpen(true)}
                   hasApiKey={hasApiKey}
+                  initialSeekSeconds={pendingSeekSeconds}
+                  onInitialSeekConsumed={() => setPendingSeekSeconds(null)}
                 />
               )}
 

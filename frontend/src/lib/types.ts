@@ -71,12 +71,36 @@ export interface ExamNoteQuestion {
   answer: string;
 }
 
+export interface ExamQuestion {
+  question: string;
+  answer: string;
+  marks: 2 | 5 | 10;
+  chapter: string;
+  timestamp_seconds?: number | null;
+}
+
+export interface DoubtResponse {
+  explanation: string;
+  language?: string;
+}
+
 export interface ExamNote {
   definitions: ExamNoteDefinition[];
   concepts: ExamNoteConcept[];
   formulas: string[];
   must_remember: string[];
   likely_questions: ExamNoteQuestion[];
+}
+
+export interface MindMapNode {
+  label: string;
+  timestamp_seconds?: number | null;
+  children: MindMapNode[];
+}
+
+export interface MindMap {
+  root: string;
+  children: MindMapNode[];
 }
 
 export interface MediaAnalysisResult {
@@ -96,6 +120,10 @@ export interface MediaAnalysisResult {
   summary_language?: string;
   exam_note?: ExamNote;
   exam_note_language?: string;
+  exam_questions?: ExamQuestion[];
+  exam_questions_language?: string;
+  mindmap?: MindMap;
+  mindmap_language?: string;
   simple_summary?: string;
   chapters: Chapter[];
   transcript: TranscriptSegment[];
@@ -207,5 +235,14 @@ export interface Quiz {
   questions: QuizQuestion[];
   question_count: number;
   model?: string;
+  created_at: string;
+}
+
+export interface Flashcard {
+  id: string;
+  front: string;
+  back: string;
+  source_timestamp_seconds?: number;
+  source_text: string;
   created_at: string;
 }

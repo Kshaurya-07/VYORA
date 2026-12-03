@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Chapter, KeyTakeaway, QuizQuestion, TranscriptSegment } from '../lib/types';
 import { formatTimestamp } from './VideoPlayer';
+import { DoubtButton } from './DoubtButton';
 import { Play, X, ListChecks, BookOpen } from 'lucide-react';
 
 /* ------------------------------------------------------------------ */
@@ -48,6 +49,8 @@ interface ChapterDetailModalProps {
   chapterQuestions: QuizQuestion[];
   quizLoading: boolean;
   hasQuiz: boolean;
+  /** Project id — when provided, a "Samajh nahi aaya?" button is shown. */
+  projectId?: string;
   onSeek: (seconds: number) => void;
   onClose: () => void;
   onGoToQuiz: () => void;
@@ -61,6 +64,7 @@ export const ChapterDetailModal: React.FC<ChapterDetailModalProps> = ({
   chapterQuestions,
   quizLoading,
   hasQuiz,
+  projectId,
   onSeek,
   onClose,
   onGoToQuiz,
@@ -132,6 +136,14 @@ export const ChapterDetailModal: React.FC<ChapterDetailModalProps> = ({
               Summary
             </h4>
             <p className="text-xs text-neutral-600 leading-relaxed whitespace-pre-line">{chapter.summary}</p>
+            {projectId && (
+              <DoubtButton
+                projectId={projectId}
+                text={`${chapter.title}: ${chapter.summary}`}
+                timestampSeconds={chapter.start_time}
+                className="mt-2"
+              />
+            )}
           </section>
 
           {/* Key moments */}

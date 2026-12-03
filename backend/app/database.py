@@ -216,6 +216,10 @@ def init_db():
             summary_language TEXT DEFAULT 'English',
             exam_note TEXT, -- JSON string of the generated ExamNote
             exam_note_language TEXT,
+            exam_questions TEXT, -- JSON string of the generated ExamQuestion list
+            exam_questions_language TEXT,
+            mindmap TEXT, -- JSON string of the generated MindMap tree
+            mindmap_language TEXT,
             FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
         )
         """)
@@ -275,6 +279,22 @@ def init_db():
         )
         """)
 
+        # 12. Flashcards Table (Batch 2 feature 3: KEYS -> FLASHCARD).
+        # One row per card, made from a key takeaway; deleting a card
+        # removes just that row. Cards are listed newest first.
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS flashcards (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            front TEXT NOT NULL,
+            back TEXT NOT NULL,
+            source_timestamp_seconds REAL,
+            source_text TEXT NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+        )
+        """)
+
         # Indexes for fast querying
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_transcripts_pid ON transcript_segments(project_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_chapters_pid ON chapters(project_id)")
@@ -282,6 +302,7 @@ def init_db():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_bookmarks_pid ON bookmarks(project_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_chat_pid ON chat_messages(project_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_quizzes_pid ON quizzes(project_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_flashcards_pid ON flashcards(project_id)")
 
         # Ensure schema migrations for model discovery & selection metadata
         cursor.execute(
@@ -331,6 +352,14 @@ def init_db():
             cursor.execute("ALTER TABLE summaries ADD COLUMN exam_note TEXT")
         if "exam_note_language" not in summary_cols:
             cursor.execute("ALTER TABLE summaries ADD COLUMN exam_note_language TEXT")
+        if "exam_questions" not in summary_cols:
+            cursor.execute("ALTER TABLE summaries ADD COLUMN exam_questions TEXT")
+        if "exam_questions_language" not in summary_cols:
+            cursor.execute("ALTER TABLE summaries ADD COLUMN exam_questions_language TEXT")
+        if "mindmap" not in summary_cols:
+            cursor.execute("ALTER TABLE summaries ADD COLUMN mindmap TEXT")
+        if "mindmap_language" not in summary_cols:
+            cursor.execute("ALTER TABLE summaries ADD COLUMN mindmap_language TEXT")
 
         conn.commit()
 

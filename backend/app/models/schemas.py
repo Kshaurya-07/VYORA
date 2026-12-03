@@ -180,6 +180,266 @@ class ExamNote(BaseModel):
     must_remember: List[str] = Field(default_factory=list, description="Must-remember points")
     likely_questions: List[ExamNoteQuestion] = Field(default_factory=list, description="3-5 likely exam questions, each with a one-line answer")
 
+
+class ExamQuestion(BaseModel):
+    """One likely exam question (Exam Mode), generated once per language
+    from the stored analysis and re-used until the language changes.
+    ``marks`` is the likely weight of the question in the exam."""
+
+    question: str = Field(default="", description="Likely exam question from the lecture")
+    answer: str = Field(default="", description="One-line answer")
+    marks: int = Field(default=5, description="Likely marks weight: 2, 5 or 10")
+    chapter: str = Field(default="", description="Chapter/topic name the question comes from")
+    timestamp_seconds: Optional[float] = Field(
+        default=None,
+        description="Timestamp in seconds where the topic is discussed (null if unknown)",
+    )
+
+    @field_validator("marks", mode="before")
+    @classmethod
+    def _coerce_marks(cls, v: Any) -> int:
+        # Only 2 / 5 / 10 are valid weights; anything else snaps to the
+        # nearest valid weight (default 5).
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            return 5
+        if n in (2, 5, 10):
+            return n
+        return min((2, 5, 10), key=lambda m: abs(m - n))
+
+
+class ExamQuestionsResult(BaseModel):
+    """Wrapper for the structured Exam Mode generation call."""
+
+    questions: List[ExamQuestion] = Field(
+        default_factory=list, description="8-10 likely exam questions from the lecture"
+    )
+
+class DoubtExplanation(BaseModel):
+    """Result of POST /api/projects/{id}/doubt: a short, simple re-explanation
+    of one specific part (chapter, takeaway, or transcript line), generated
+    on demand — never stored."""
+
+    explanation: str = Field(default="", description="Beginner-friendly re-explanation, 3-5 short lines")
+    language: str = Field(default=DEFAULT_SUMMARY_LANGUAGE, description="Language the explanation is written in")
+
+
+# ---------------------------------------------------------------------------
+# Mind-map (Batch 3 feature 3) — POST /api/projects/{id}/mindmap.
+#
+# Stored shape is a recursive tree: the central topic (``root``) fans out
+# into main chapters/concepts (level 1), each with sub-points (level 2) and
+# optionally one more level of detail (level 3). Max 3 levels below the
+# root, max ~20 nodes total, labels short (<= 6 words each). Nodes that
+# correspond to a chapter carry its ``timestamp_seconds`` so the frontend
+# can seek the video when the node is clicked.
+#
+# The Gemini structured-output call does NOT use this recursive model:
+# Gemini's response_schema cannot express recursion, so the generation
+# call uses the flat fixed-depth ``MindMapGenerationResult`` below and the
+# service converts it into this tree.
+# ---------------------------------------------------------------------------
+MAX_MINDMAP_NODES = 20
+MAX_MINDMAP_DEPTH = 3
+MAX_MINDMAP_LABEL_WORDS = 6
+
+
+def _truncate_label_words(label: Any) -> str:
+    """Coerce a label to a short string of at most 6 words."""
+    text = str(label or "").strip()
+    words = text.split()
+    if len(words) > MAX_MINDMAP_LABEL_WORDS:
+        words = words[:MAX_MINDMAP_LABEL_WORDS]
+    return " ".join(words)
+
+
+class MindMapNode(BaseModel):
+    """One node of the stored mind-map tree (levels 1-3 below the root)."""
+
+    label: str = Field(default="", description="Short node label, at most 6 words")
+    timestamp_seconds: Optional[float] = Field(
+        default=None,
+        description="Timestamp in seconds where this topic is discussed (null if unknown)",
+    )
+    children: List["MindMapNode"] = Field(
+        default_factory=list, description="Sub-points of this node (empty for leaf nodes)"
+    )
+
+    @field_validator("label", mode="before")
+    @classmethod
+    def _shorten_label(cls, v: Any) -> str:
+        return _truncate_label_words(v)
+
+    @field_validator("timestamp_seconds", mode="before")
+    @classmethod
+    def _coerce_timestamp(cls, v: Any) -> Optional[float]:
+        if v is None:
+            return None
+        try:
+            n = float(v)
+        except (TypeError, ValueError):
+            return None
+        return n if n >= 0 else None
+
+
+MindMapNode.model_rebuild()
+
+
+class MindMap(BaseModel):
+    """Stored mind-map tree for a project (POST /api/projects/{id}/mindmap)."""
+
+    root: str = Field(default="", description="Central topic — the lecture title")
+    children: List[MindMapNode] = Field(
+        default_factory=list, description="Main chapters/concepts branching off the root"
+    )
+
+    @field_validator("root", mode="before")
+    @classmethod
+    def _shorten_root(cls, v: Any) -> str:
+        return _truncate_label_words(v)
+
+
+def count_mindmap_nodes(tree: MindMap) -> int:
+    """Total node count of a mind-map tree, root included."""
+
+    def _count(node: MindMapNode) -> int:
+        return 1 + sum(_count(c) for c in node.children)
+
+    return 1 + sum(_count(c) for c in tree.children)
+
+
+def mindmap_depth(tree: MindMap) -> int:
+    """Depth of a mind-map tree below the root (0 = root only)."""
+
+    def _depth(node: MindMapNode) -> int:
+        if not node.children:
+            return 1
+        return 1 + max(_depth(c) for c in node.children)
+
+    if not tree.children:
+        return 0
+    return max(_depth(c) for c in tree.children)
+
+
+def prune_mindmap(tree: MindMap) -> MindMap:
+    """Enforce the mind-map shape limits: max 3 levels below the root,
+    max ~20 nodes total (breadth-first, keeping earlier branches), labels
+    already shortened by the MindMapNode validator. Returns a new tree."""
+    kept = 1  # the root
+
+    def _prune(node: MindMapNode, level: int) -> Optional[MindMapNode]:
+        nonlocal kept
+        if kept >= MAX_MINDMAP_NODES:
+            return None
+        kept += 1
+        if level >= MAX_MINDMAP_DEPTH:
+            return MindMapNode(label=node.label, timestamp_seconds=node.timestamp_seconds, children=[])
+        children: List[MindMapNode] = []
+        for child in node.children:
+            pruned = _prune(child, level + 1)
+            if pruned is not None:
+                children.append(pruned)
+            if kept >= MAX_MINDMAP_NODES:
+                break
+        return MindMapNode(label=node.label, timestamp_seconds=node.timestamp_seconds, children=children)
+
+    children: List[MindMapNode] = []
+    for child in tree.children:
+        pruned = _prune(child, 1)
+        if pruned is not None:
+            children.append(pruned)
+        if kept >= MAX_MINDMAP_NODES:
+            break
+    return MindMap(root=tree.root, children=children)
+
+
+class _MindMapLeafNode(BaseModel):
+    """Level-3 node in the flat Gemini generation schema (no children)."""
+
+    label: str = Field(default="", description="Short node label, at most 6 words")
+    timestamp_seconds: Optional[float] = Field(
+        default=None, description="Timestamp in seconds where this topic is discussed (null if unknown)"
+    )
+
+    @field_validator("label", mode="before")
+    @classmethod
+    def _shorten_label(cls, v: Any) -> str:
+        return _truncate_label_words(v)
+
+
+class _MindMapMidNode(BaseModel):
+    """Level-2 node in the flat Gemini generation schema."""
+
+    label: str = Field(default="", description="Short node label, at most 6 words")
+    timestamp_seconds: Optional[float] = Field(
+        default=None, description="Timestamp in seconds where this topic is discussed (null if unknown)"
+    )
+    children: List[_MindMapLeafNode] = Field(
+        default_factory=list, description="Detail points under this sub-point"
+    )
+
+    @field_validator("label", mode="before")
+    @classmethod
+    def _shorten_label(cls, v: Any) -> str:
+        return _truncate_label_words(v)
+
+
+class _MindMapTopNode(BaseModel):
+    """Level-1 node in the flat Gemini generation schema (a main chapter/concept)."""
+
+    label: str = Field(default="", description="Short node label, at most 6 words")
+    timestamp_seconds: Optional[float] = Field(
+        default=None, description="Timestamp in seconds where this topic is discussed (null if unknown)"
+    )
+    children: List[_MindMapMidNode] = Field(
+        default_factory=list, description="Sub-points under this chapter/concept"
+    )
+
+    @field_validator("label", mode="before")
+    @classmethod
+    def _shorten_label(cls, v: Any) -> str:
+        return _truncate_label_words(v)
+
+
+class MindMapGenerationResult(BaseModel):
+    """Flat fixed-depth schema sent to Gemini as the structured-output
+    shape for mind-map generation. Converted into the recursive ``MindMap``
+    tree by the service (Gemini structured output cannot express a
+    recursive schema)."""
+
+    root: str = Field(default="", description="Central topic — the lecture title")
+    children: List[_MindMapTopNode] = Field(
+        default_factory=list, description="Main chapters/concepts branching off the root"
+    )
+
+    @field_validator("root", mode="before")
+    @classmethod
+    def _shorten_root(cls, v: Any) -> str:
+        return _truncate_label_words(v)
+
+    def to_mindmap(self) -> MindMap:
+        """Convert the flat generation result into the stored tree."""
+        def _leaf(n: _MindMapLeafNode) -> MindMapNode:
+            return MindMapNode(label=n.label, timestamp_seconds=n.timestamp_seconds, children=[])
+
+        def _mid(n: _MindMapMidNode) -> MindMapNode:
+            return MindMapNode(
+                label=n.label,
+                timestamp_seconds=n.timestamp_seconds,
+                children=[_leaf(c) for c in n.children],
+            )
+
+        def _top(n: _MindMapTopNode) -> MindMapNode:
+            return MindMapNode(
+                label=n.label,
+                timestamp_seconds=n.timestamp_seconds,
+                children=[_mid(c) for c in n.children],
+            )
+
+        return MindMap(root=self.root, children=[_top(c) for c in self.children])
+
+
 class Chapter(BaseModel):
     start_time: float = Field(..., description="Start time in seconds")
     start_time_formatted: str = Field(..., description="Formatted timestamp (e.g., 01:23)")
@@ -373,3 +633,30 @@ class QuizGenerateRequest(BaseModel):
     api_key: Optional[str] = Field(
         None, description="Optional Gemini API key override (else server key)",
     )
+
+
+class FlashcardContent(BaseModel):
+    """Structured-output shape for the single Gemini call that turns one
+    key takeaway into a Q&A flashcard (Batch 2 feature 3)."""
+
+    front: str = Field(
+        ..., description="The question/prompt on the front of the card — asks about one concept only",
+    )
+    back: str = Field(
+        ..., description="The concise answer/explanation on the back — 1-3 short sentences, no new facts beyond the takeaway and its chapter context",
+    )
+
+
+class Flashcard(BaseModel):
+    """One stored flashcard for a project (Postgres ``flashcards`` table)."""
+
+    id: str = Field(..., description="UUID of the card")
+    front: str = Field(..., description="Question/prompt shown on the front")
+    back: str = Field(..., description="Answer/explanation shown on the back")
+    source_timestamp_seconds: Optional[float] = Field(
+        None, description="Timestamp in the media the takeaway came from (null if unknown)",
+    )
+    source_text: str = Field(
+        default="", description="The key takeaway text this card was made from",
+    )
+    created_at: str = Field(default="", description="When the card was created")
