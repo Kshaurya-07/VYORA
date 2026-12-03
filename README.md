@@ -239,7 +239,7 @@ For full specifications, see `ENVIRONMENT_VARIABLES.md` in the repository.
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
 | `GEMINI_API_KEY` | Yes | — | Google Gemini API key for extraction and Q&A |
-| `DATABASE_URL` | Yes | — | Postgres connection string (Supabase pooler URL on Vercel; `POSTGRES_URL` also works) |
+| `DATABASE_URL` | Yes | — | Postgres connection string (local dev; on Vercel the backend connects via the individual `POSTGRES_POOLER_HOST` / `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DATABASE` vars instead, so a special character in the password cannot break DSN parsing) |
 | `GEMINI_MODEL` | No | `gemini-2.0-flash` | Preferred Gemini model, with automatic fallback if unavailable |
 | `MODEL_CACHE_TTL_SECONDS` | No | `3600` | Model discovery cache TTL in seconds |
 | `PORT` | No | `8000` | Local HTTP port for the backend server |

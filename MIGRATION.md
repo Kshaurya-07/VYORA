@@ -21,6 +21,12 @@ so there is no baked-in backend URL and no CORS surface.
 
 ## Status
 
+**LIVE (2026-12-03):** the Vercel backend is up — `GET /api/ready` returns
+`{"status":"ready","database":"connected"}`, `/api/config` shows
+`server_api_key_configured: true`, and `/api/projects` returns the seeded
+demo project. The frontend uses same-origin `/api` (`VITE_API_URL` cleared),
+so no traffic goes to Render any more.
+
 ### Phase 1 — DONE (2026-12-02): DB port + FastAPI on Vercel
 
 - `backend/app/database.py` ported from sqlite3 to psycopg2 + Supabase
