@@ -66,6 +66,18 @@ explanation, and a timestamp citation that seeks the player to the
 moment the answer is discussed. One quiz is stored per project;
 regenerating replaces it. Available in the workspace under the Quiz tab.
 
+### Study and revision
+
+- TL;DR and simple-words summaries, plus summaries in 14 languages (workspace language picker)
+- Key takeaways with timestamps and priority, and a revision checklist
+- Exam notes with AI-generated topic pictures, exam questions, and an Exam Mode for focused revision
+- A Doubt button to ask a follow-up question about any part of a processed video
+- Flashcards generated from a processed project
+- An audio summary that reads the summary aloud
+- Cross-video search across all projects (titles, summaries, takeaways, and chapters)
+- A mind-map view linking a project's chapters and concepts
+- Export chooser: pick sections and export as Markdown, JSON, or image
+
 ### 3D interface
 
 Four Three.js visualisers support the workspace and library views:
@@ -80,7 +92,8 @@ Four Three.js visualisers support the workspace and library views:
 ### Model handling
 
 - Dynamic model discovery from the Google API, listing the models accessible to the configured API key
-- The preferred model is configurable with `GEMINI_MODEL` and defaults to `gemini-2.0-flash`; if it is unavailable, the service falls back automatically to other available Gemini models, including `gemini-1.5-flash`
+- The preferred model is configurable with `GEMINI_MODEL` and defaults to `gemini-3.5-flash-lite`; if the listing API is unreachable, the service falls back through a curated order (`gemini-3.5-flash-lite`, `gemini-3.5-flash`, `gemini-3.1-flash-lite`)
+- Retired models (`gemini-2.0-flash`, `gemini-2.5-flash`, `gemini-1.5-flash` and earlier) are filtered out of discovery, so failover never picks a model Google has retired
 - Retry handling with exponential backoff for rate limits (HTTP 429) and upstream disruptions (HTTP 503)
 - A model-discovery cache with a configurable TTL and manual invalidation
 
@@ -103,93 +116,119 @@ The system has four main parts:
 
 ```text
 VYORA-AI/
-├── .node-version
 ├── .env.example
+├── .gitignore
+├── .node-version
 ├── DEPLOYMENT.md
 ├── ENVIRONMENT_VARIABLES.md
 ├── LICENSE
+├── MIGRATION.md
 ├── README.md
-├── package.json
-├── render.yaml
-├── screenshots/
-│   ├── vyora_homepage.png
-│   ├── vyora_dashboard.png
-│   └── vyora_workspace.png
-├── test_live_render_integration.py
+├── api/
+│   ├── index.py
+│   └── requirements.txt
 ├── backend/
-│   ├── .env.example
-│   ├── generate_demo_media.py
-│   ├── requirements.txt
-│   ├── run.py
 │   ├── app/
-│   │   ├── main.py
 │   │   ├── config.py
 │   │   ├── database.py
+│   │   ├── main.py
 │   │   ├── models/
 │   │   │   └── schemas.py
 │   │   └── services/
 │   │       ├── diagnostic_logger.py
+│   │       ├── flashcard_service.py
 │   │       ├── gemini_extractor.py
 │   │       ├── media_service.py
 │   │       ├── model_discovery_service.py
 │   │       ├── pipeline_service.py
 │   │       ├── qa_service.py
+│   │       ├── quiz_service.py
 │   │       └── url_ingestion_service.py
 │   ├── data_cache/
 │   │   └── demo_presentation.json
+│   ├── generate_demo_media.py
 │   ├── migrations/
 │   │   └── 001_initial_schema.sql
+│   ├── requirements.txt
+│   ├── run.py
 │   ├── samples/
 │   │   ├── big_buck_bunny.mp4
 │   │   └── demo_presentation.wav
 │   ├── tests/
+│   │   ├── __init__.py
+│   │   ├── conftest.py
 │   │   ├── test_api_endpoints.py
+│   │   ├── test_batch1_localize.py
+│   │   ├── test_cross_video_search.py
+│   │   ├── test_doubt.py
 │   │   ├── test_e2e_video_pipeline.py
+│   │   ├── test_exam_note.py
+│   │   ├── test_exam_note_images.py
+│   │   ├── test_exam_questions.py
 │   │   ├── test_failure_recovery_scenarios.py
+│   │   ├── test_flashcards.py
 │   │   ├── test_gemini_upload.py
 │   │   ├── test_json_repair.py
 │   │   ├── test_media_formats.py
+│   │   ├── test_mindmap.py
 │   │   ├── test_model_discovery.py
+│   │   ├── test_quiz_service.py
 │   │   ├── test_schema_compatibility.py
 │   │   └── test_url_ingestion.py
 │   └── uploads/
-│       └── .gitkeep
-└── frontend/
-    ├── .node-version
-    ├── index.html
-    ├── package.json
-    ├── package-lock.json
-    ├── postcss.config.js
-    ├── tailwind.config.js
-    ├── tsconfig.json
-    ├── vite.config.ts
-    └── src/
-        ├── App.tsx
-        ├── index.css
-        ├── main.tsx
-        ├── vite-env.d.ts
-        ├── components/
-        │   ├── 3d/
-        │   │   ├── KnowledgeMap3D.tsx
-        │   │   ├── ProcessingCore3D.tsx
-        │   │   ├── SpatialTimeline3D.tsx
-        │   │   └── VyoraIntelligenceOrbit.tsx
-        │   ├── pages/
-        │   │   ├── AuthPage.tsx
-        │   │   ├── DashboardPage.tsx
-        │   │   ├── ImportPage.tsx
-        │   │   ├── LandingPage.tsx
-        │   │   ├── LibraryPage.tsx
-        │   │   └── WorkspacePage.tsx
-        │   ├── ExportModal.tsx
-        │   ├── LatencyChart.tsx
-        │   ├── ModelStatusModal.tsx
-        │   ├── ScrollParticlePhases.tsx
-        │   ├── SettingsModal.tsx
-        │   └── VideoPlayer.tsx
-        └── lib/
-            ├── api.ts
-            └── types.ts
+├── build.py
+├── frontend/
+│   ├── index.html
+│   ├── package.json
+│   ├── package-lock.json
+│   ├── postcss.config.js
+│   ├── tailwind.config.js
+│   ├── tsconfig.json
+│   ├── vite.config.ts
+│   └── src/
+│       ├── App.tsx
+│       ├── index.css
+│       ├── main.tsx
+│       ├── vite-env.d.ts
+│       ├── components/
+│       │   ├── 3d/
+│       │   │   ├── KnowledgeMap3D.tsx
+│       │   │   ├── ProcessingCore3D.tsx
+│       │   │   ├── SpatialTimeline3D.tsx
+│       │   │   └── VyoraIntelligenceOrbit.tsx
+│       │   ├── pages/
+│       │   │   ├── AuthPage.tsx
+│       │   │   ├── DashboardPage.tsx
+│       │   │   ├── ImportPage.tsx
+│       │   │   ├── LandingPage.tsx
+│       │   │   ├── LibraryPage.tsx
+│       │   │   └── WorkspacePage.tsx
+│       │   ├── AudioPlayer.tsx
+│       │   ├── ChapterDetailModal.tsx
+│       │   ├── DoubtButton.tsx
+│       │   ├── ExamMode.tsx
+│       │   ├── ExportModal.tsx
+│       │   ├── Flashcards.tsx
+│       │   ├── LanguagePicker.tsx
+│       │   ├── LatencyChart.tsx
+│       │   ├── MindMap.tsx
+│       │   ├── ModelStatusModal.tsx
+│       │   ├── QuizPanel.tsx
+│       │   ├── ScrollParticlePhases.tsx
+│       │   ├── SettingsModal.tsx
+│       │   └── VideoPlayer.tsx
+│       └── lib/
+│           ├── api.ts
+│           └── types.ts
+├── package.json
+├── pyproject.toml
+├── requirements.txt
+├── screenshots/
+│   ├── vyora_homepage.png
+│   ├── vyora_dashboard.png
+│   └── vyora_workspace.png
+├── server.py
+└── vercel.json
 ```
 
 ## Getting Started
@@ -240,7 +279,7 @@ For full specifications, see `ENVIRONMENT_VARIABLES.md` in the repository.
 | --- | --- | --- | --- |
 | `GEMINI_API_KEY` | Yes | — | Google Gemini API key for extraction and Q&A |
 | `DATABASE_URL` | Yes | — | Postgres connection string (local dev; on Vercel the backend connects via the individual `POSTGRES_POOLER_HOST` / `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DATABASE` vars instead, so a special character in the password cannot break DSN parsing) |
-| `GEMINI_MODEL` | No | `gemini-2.0-flash` | Preferred Gemini model, with automatic fallback if unavailable |
+| `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Preferred Gemini model, with curated fallback (`gemini-3.5-flash`, `gemini-3.1-flash-lite`) if the listing API is unreachable |
 | `MODEL_CACHE_TTL_SECONDS` | No | `3600` | Model discovery cache TTL in seconds |
 | `PORT` | No | `8000` | Local HTTP port for the backend server |
 
@@ -280,7 +319,15 @@ For full specifications, see `ENVIRONMENT_VARIABLES.md` in the repository.
 - `GET /api/projects/{project_id}` — Retrieve a project's metadata, chapters, OCR, and analysis
 - `DELETE /api/projects/{project_id}` — Delete a project, its database records (cascaded), and its uploaded file
 - `GET /api/projects/{project_id}/search` — Search transcript text (`text LIKE ?` on transcript segments)
+- `GET /api/projects/search` — Cross-video search across all projects (titles, summaries, takeaways, chapters)
 - `POST /api/chat` — Question answering against a processed project
+- `POST /api/projects/{project_id}/localize` — Summary in one of 14 languages; body `{ "language": "hi" }`
+- `POST /api/projects/{project_id}/exam-note` — Exam notes with AI-generated topic pictures
+- `POST /api/projects/{project_id}/exam-questions` — Exam questions for a processed project
+- `POST /api/projects/{project_id}/mindmap` — Mind-map of a project's chapters and concepts
+- `POST /api/projects/{project_id}/doubt` — Ask a follow-up question about part of a processed video
+- `POST /api/projects/{project_id}/flashcards` — Generate flashcards for a processed project
+- `GET /api/projects/{project_id}/flashcards` — Retrieve the stored flashcards for a project
 - `POST /api/projects/{project_id}/quiz` — Generate (or regenerate) a revision quiz for a processed project; body `{ "num_questions": 8 }` (3–15, default 8)
 - `GET /api/projects/{project_id}/quiz` — Retrieve the stored quiz for a project (404 if none generated yet)
 - `GET /api/knowledge-graph` — Knowledge map connecting projects and tags
@@ -300,19 +347,28 @@ For full specifications, see `ENVIRONMENT_VARIABLES.md` in the repository.
 
 ## Testing
 
-The backend test suite comprises 80 tests across 10 modules, covering API endpoints, Gemini uploads, model discovery, URL ingestion, failure recovery, end-to-end pipeline behaviour, media formats, schema compatibility, JSON repair, and quiz generation.
+The backend test suite comprises 134 test functions across 18 modules, covering API endpoints, Gemini uploads, model discovery, URL ingestion, failure recovery, end-to-end pipeline behaviour, media formats, schema compatibility, JSON repair, quiz generation, and the Batch 1–3 study features (localisation, exam notes, exam questions, doubt, flashcards, mind-map, cross-video search).
 
 | Test module | Coverage |
 | --- | --- |
 | `test_api_endpoints.py` | Health probes, project CRUD, notes, bookmarks, and upload validation |
-| `test_gemini_upload.py` | Gemini file uploads, timeout handling, and model fallback |
-| `test_model_discovery.py` | Model rating, discovery logic, and TTL cache invalidation |
-| `test_url_ingestion.py` | YouTube URL parsing, parameter scrubbing, and SSRF loopback rejection |
-| `test_failure_recovery_scenarios.py` | Recovery from corrupt files, 503 errors, and interrupted jobs |
+| `test_batch1_localize.py` | Localised summaries, TL;DR, and simple-words summaries |
+| `test_cross_video_search.py` | Search across all projects |
+| `test_doubt.py` | Doubt button follow-up explanations |
 | `test_e2e_video_pipeline.py` | End-to-end ingestion, background processing, and output schemas |
-| `test_media_formats.py` | MIME detection, magic-byte validation, and range streaming |
-| `test_schema_compatibility.py` | Pydantic serialisation, migration integrity, and backward compatibility |
+| `test_exam_note.py` | Exam note generation |
+| `test_exam_note_images.py` | AI-generated pictures in exam notes |
+| `test_exam_questions.py` | Exam question generation |
+| `test_failure_recovery_scenarios.py` | Recovery from corrupt files, 503 errors, and interrupted jobs |
+| `test_flashcards.py` | Flashcard generation |
+| `test_gemini_upload.py` | Gemini file uploads, timeout handling, and model fallback |
 | `test_json_repair.py` | Resilience to truncated or malformed JSON from model responses |
+| `test_media_formats.py` | MIME detection, magic-byte validation, and range streaming |
+| `test_mindmap.py` | Mind-map generation |
+| `test_model_discovery.py` | Model rating, discovery logic, and TTL cache invalidation |
+| `test_quiz_service.py` | Quiz generation and storage |
+| `test_schema_compatibility.py` | Pydantic serialisation, migration integrity, and backward compatibility |
+| `test_url_ingestion.py` | YouTube URL parsing, parameter scrubbing, and SSRF loopback rejection |
 
 ```bash
 python -m pytest backend/tests -v
