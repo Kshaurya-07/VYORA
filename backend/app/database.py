@@ -304,6 +304,33 @@ def init_db():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_quizzes_pid ON quizzes(project_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_flashcards_pid ON flashcards(project_id)")
 
+        # Enable Row Level Security on all VYORA tables. The backend
+        # connects as the postgres table owner (Supabase pooler user
+        # postgres.<project-ref>), and RLS does not apply to the table
+        # owner, so backend reads/writes are unaffected. With RLS on
+        # and NO policies, the public PostgREST anon/authenticated
+        # surface — which nothing in VYORA uses (frontend talks only
+        # to this FastAPI backend) — can no longer read or write any
+        # row. This closes the Supabase Advisors "RLS Disabled in
+        # Public" (CRITICAL) warnings. Do NOT add permissive policies
+        # (e.g. USING true) — that would leave the hole open.
+        # ALTER TABLE ... ENABLE ROW LEVEL SECURITY is idempotent.
+        for _table in (
+            "projects",
+            "processing_jobs",
+            "chapters",
+            "transcript_segments",
+            "visual_scenes",
+            "entities",
+            "summaries",
+            "notes",
+            "bookmarks",
+            "chat_messages",
+            "quizzes",
+            "flashcards",
+        ):
+            cursor.execute(f"ALTER TABLE {_table} ENABLE ROW LEVEL SECURITY")
+
         # Ensure schema migrations for model discovery & selection metadata
         cursor.execute(
             "SELECT column_name FROM information_schema.columns "
