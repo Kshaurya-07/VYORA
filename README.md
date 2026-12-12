@@ -2,7 +2,7 @@
 
 Turns long video and audio content into structured, searchable knowledge, with chapters, transcripts, and timestamped question answering.
 
-Repository: Video-Media-Knowledge-Extractor
+Repository: VYORA (formerly Video-Media-Knowledge-Extractor)
 
 Live site: https://vyora-6cis.vercel.app
 
@@ -242,7 +242,7 @@ VYORA-AI/
 ### Backend setup
 
 ```bash
-git clone https://github.com/Kshaurya-07/Video-Media-Knowledge-Extractor.git Vyora-AI
+git clone https://github.com/Kshaurya-07/VYORA.git Vyora-AI
 cd Vyora-AI/backend
 python -m venv .venv
 source .venv/bin/activate
@@ -381,6 +381,7 @@ npm --prefix frontend run build
 2. Remote URLs undergo DNS pre-flight checks, blocking loopback addresses (`127.0.0.1`, `::1`), private subnets, and cloud metadata endpoints (`169.254.169.254`).
 3. Remote downloads enforce a 500 MB streaming limit.
 4. Uploaded media is checked by MIME type and file headers.
+5. Row Level Security is enabled on all 12 database tables with no public policies, so the public Supabase (PostgREST) surface cannot read or write any row; the frontend talks only to the FastAPI backend, which connects as the table owner and is unaffected.
 
 ## Contributing
 
