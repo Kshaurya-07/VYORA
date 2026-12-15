@@ -781,7 +781,11 @@ async def _step_gemini_upload(
         sent_this_step = 0
         while int(state["gemini_offset"]) < total_size:
             offset = int(state["gemini_offset"])
-            want = min(CHUNK_SIZE_BYTES, total_size - offset)
+            # Gemini resumable upload granularity is 8MiB (the google-genai
+            # SDK's CHUNK_SIZE); a smaller non-final slice is rejected with
+            # HTTP 400 (verified live 2026-12-15). read_chunk_range spans
+            # stored 4MiB chunks, so forward 8MiB slices.
+            want = min(8 * 1024 * 1024, total_size - offset)
             if sent_this_step > 0 and (
                 sent_this_step + want > max_bytes or time.time() >= deadline
             ):
@@ -810,7 +814,8 @@ async def _step_gemini_upload(
                 return
             if res.status_code not in (200, 201):
                 raise httpx.HTTPStatusError(
-                    f"Gemini upload slice failed (HTTP {res.status_code})",
+                    f"Gemini upload slice failed (HTTP {res.status_code}): "
+                    f"{res.text[:300]}",
                     request=res.request,
                     response=res,
                 )

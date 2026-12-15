@@ -273,17 +273,19 @@ def _advance(job_id: str):
 def test_stepped_forwarding_bounded_and_resumable(monkeypatch):
     fake = FakeGeminiFiles()
     monkeypatch.setattr(pipeline, "_gemini_transport", httpx.MockTransport(fake.handler))
-    # One 4MiB slice per step.
-    monkeypatch.setenv("VYORA_STEP_FORWARD_MAX_BYTES", str(CHUNK_SIZE_BYTES))
+    # One 8MiB Gemini slice per step (Google resumable-upload
+    # granularity; stored upload chunks stay 4MiB).
+    slice_bytes = 8 * 1024 * 1024
+    monkeypatch.setenv("VYORA_STEP_FORWARD_MAX_BYTES", str(slice_bytes))
 
-    data = _media_bytes(2 * CHUNK_SIZE_BYTES + 123, seed=b"step")
+    data = _media_bytes(2 * slice_bytes + 123, seed=b"step")
     session = _upload_all("step.mp4", data)
     meta = client.post(f"/api/upload/chunked/{session['upload_id']}/complete").json()
     job_id = _make_stepped_job(meta["file_id"])
 
     result = _advance(job_id)
     assert result["_advanced"] is True and result["_phase"] == "gemini_upload"
-    assert len(fake.received) == CHUNK_SIZE_BYTES
+    assert len(fake.received) == slice_bytes
     # Internal state never leaks into the public status.
     assert "step_state" not in result and "step_lease_until" not in result
 
@@ -294,8 +296,8 @@ def test_stepped_forwarding_bounded_and_resumable(monkeypatch):
     pipeline._save_step_state(job_id, state)
 
     result = _advance(job_id)
-    assert len(fake.received) == 2 * CHUNK_SIZE_BYTES
-    assert fake.offsets_seen == [0, CHUNK_SIZE_BYTES]
+    assert len(fake.received) == 2 * slice_bytes
+    assert fake.offsets_seen == [0, slice_bytes]
 
     result = _advance(job_id)
     assert result["_phase"] == "gemini_wait"
