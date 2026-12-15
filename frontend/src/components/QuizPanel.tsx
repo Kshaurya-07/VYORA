@@ -58,18 +58,36 @@ export const QuizPanel: React.FC<QuizPanelProps> = ({
       setIsLoading(false);
       return;
     }
-    fetchQuiz(fileId)
-      .then((q) => {
-        if (!cancelled) setQuiz(q);
-      })
-      .catch((err: any) => {
-        if (!cancelled) setError(err.message || 'Failed to load quiz.');
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoading(false);
-      });
+    // The quiz is auto-prepared in the background after processing (and
+    // backfilled on project open) — poll until the stored quiz appears.
+    let timer: number | undefined;
+    let polls = 0;
+    const load = () => {
+      fetchQuiz(fileId)
+        .then((q) => {
+          if (cancelled) return;
+          if (q) {
+            setQuiz(q);
+            setIsLoading(false);
+          } else if (polls < 60) {
+            polls += 1;
+            setIsLoading(false);
+            timer = window.setTimeout(load, 4000);
+          } else {
+            setIsLoading(false);
+          }
+        })
+        .catch((err: any) => {
+          if (!cancelled) {
+            setError(err.message || 'Failed to load quiz.');
+            setIsLoading(false);
+          }
+        });
+    };
+    load();
     return () => {
       cancelled = true;
+      if (timer) window.clearTimeout(timer);
     };
   }, [fileId, isDemo]);
 
@@ -122,7 +140,7 @@ export const QuizPanel: React.FC<QuizPanelProps> = ({
         <span className="font-semibold text-neutral-950">Quiz is not available for the demo project.</span>
         <br />
         Open one of your own processed projects from the Knowledge Vault to
-        generate a revision quiz from its transcript.
+        get a revision quiz from its transcript.
       </div>
     );
   }
@@ -150,10 +168,11 @@ export const QuizPanel: React.FC<QuizPanelProps> = ({
               ? `${quiz.question_count} questions from this recording${
                   quiz.model ? ` · ${quiz.model}` : ''
                 }`
-              : 'Generate multiple-choice questions from this recording.'}
+              : 'Your multiple-choice quiz is being prepared from this recording.'}
           </p>
         </div>
 
+        {quiz && (
         <div className="flex items-center gap-2">
           <div className="flex items-center rounded-sm border border-neutral-300 overflow-hidden">
             {QUESTION_COUNTS.map((n) => (
@@ -178,9 +197,10 @@ export const QuizPanel: React.FC<QuizPanelProps> = ({
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-sm bg-neutral-950 hover:bg-neutral-800 text-white text-xs font-mono font-medium disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isGenerating ? 'animate-spin' : ''}`} />
-            <span>{quiz ? 'Regenerate' : 'Generate Quiz'}</span>
+            <span>Regenerate</span>
           </button>
         </div>
+        )}
       </div>
 
       {isGenerating && (
@@ -198,8 +218,9 @@ export const QuizPanel: React.FC<QuizPanelProps> = ({
       )}
 
       {!quiz && !isGenerating && !error && (
-        <p className="text-xs text-neutral-500 text-center py-8 font-mono">
-          No quiz yet for this recording. Pick a question count and generate one.
+        <p className="text-xs text-neutral-500 text-center py-8 font-mono flex items-center justify-center gap-2">
+          <span className="w-1.5 h-1.5 rounded-full bg-neutral-950 animate-pulse" />
+          <span>Preparing your quiz — questions will appear here automatically.</span>
         </p>
       )}
 

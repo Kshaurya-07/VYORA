@@ -7,6 +7,10 @@ interface ExamModeProps {
   questionsLanguage?: string;
   languageLabel?: string;
   isGenerating: boolean;
+  /** Auto-preparation in progress — questions appear on their own. */
+  isPreparing?: boolean;
+  preparationFailed?: boolean;
+  onRetryPreparation?: () => void;
   error: string | null;
   onGenerate: () => void;
   /** Seek the video to where this question's topic is discussed. */
@@ -25,6 +29,9 @@ export const ExamMode: React.FC<ExamModeProps> = ({
   questionsLanguage,
   languageLabel,
   isGenerating,
+  isPreparing,
+  preparationFailed,
+  onRetryPreparation,
   error,
   onGenerate,
   onSeek,
@@ -105,15 +112,26 @@ export const ExamMode: React.FC<ExamModeProps> = ({
           </div>
         )}
 
-        {!hasQuestions && (
-          <button
-            type="button"
-            onClick={onGenerate}
-            disabled={isGenerating}
-            className="px-4 py-2 rounded-sm bg-white text-neutral-950 text-sm font-medium hover:bg-neutral-200 disabled:opacity-50 transition-colors cursor-pointer"
-          >
-            {isGenerating ? 'Generating exam questions…' : 'Generate exam questions'}
-          </button>
+        {!hasQuestions && !preparationFailed && (
+          <p className="text-xs text-neutral-300 font-mono flex items-center gap-2">
+            <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
+            <span>Preparing your exam questions — they will appear here automatically.</span>
+          </p>
+        )}
+
+        {!hasQuestions && preparationFailed && (
+          <div className="space-y-2">
+            <p className="text-xs text-neutral-300">
+              Exam questions could not be prepared automatically.
+            </p>
+            <button
+              type="button"
+              onClick={onRetryPreparation}
+              className="px-4 py-2 rounded-sm bg-white text-neutral-950 text-sm font-medium hover:bg-neutral-200 transition-colors cursor-pointer"
+            >
+              Retry preparation
+            </button>
+          </div>
         )}
 
         {error && (
@@ -122,7 +140,7 @@ export const ExamMode: React.FC<ExamModeProps> = ({
       </div>
 
       {/* Loading state */}
-      {isGenerating && !hasQuestions && (
+      {(isGenerating || isPreparing) && !hasQuestions && !preparationFailed && (
         <div className="rounded-sm border border-neutral-300 bg-white p-5 text-sm text-neutral-500">
           Picking the most likely exam questions from this lecture…
         </div>

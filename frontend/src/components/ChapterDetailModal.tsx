@@ -210,14 +210,14 @@ export const ChapterDetailModal: React.FC<ChapterDetailModalProps> = ({
             ) : !hasQuiz ? (
               <div className="p-3 rounded-sm bg-neutral-50 border border-neutral-200 space-y-2">
                 <p className="text-xs text-neutral-600 leading-relaxed">
-                  No quiz generated for this video yet.
+                  The quiz for this video is still being prepared.
                 </p>
                 <button
                   type="button"
                   onClick={onGoToQuiz}
                   className="px-3 py-1.5 rounded-sm bg-neutral-950 text-white hover:bg-neutral-800 text-[11px] font-mono font-medium transition-colors cursor-pointer"
                 >
-                  Open Quiz tab to generate one
+                  Open Quiz tab
                 </button>
               </div>
             ) : chapterQuestions.length === 0 ? (

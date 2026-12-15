@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { MediaAnalysisResult, KeyTakeaway, ExamNote, ExamQuestion, Note, Bookmark, Quiz, Flashcard, MindMap } from '../../lib/types';
+import { MediaAnalysisResult, KeyTakeaway, ExamNote, ExamQuestion, Note, Bookmark, Quiz, Flashcard, MindMap, PreparationStatus, PreparedFeature } from '../../lib/types';
 import { VideoPlayer, VideoPlayerHandle, formatTimestamp, parseTimestamp } from '../VideoPlayer';
 import { QuizPanel } from '../QuizPanel';
 import { FlashcardsPanel } from '../Flashcards';
@@ -26,6 +26,8 @@ import {
   fetchFlashcards,
   createFlashcard,
   deleteFlashcard,
+  prepareProject,
+  fetchProjectDetails,
 } from '../../lib/api';
 import { LanguagePicker, getSummaryLanguage, getSummaryLanguageLabel } from '../LanguagePicker';
 import {
@@ -269,6 +271,89 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
       setFlashcardBusyIdx(null);
     }
   };
+
+  // Auto-preparation (step 2): quiz, flashcards, exam note, exam
+  // questions and mind-map are pre-generated in the background — after
+  // processing, and backfilled here when an older project is opened.
+  // No Generate click anywhere; tabs show "Preparing" only while the
+  // content is genuinely still being made, then swap in ready content.
+  const [preparation, setPreparation] = useState<PreparationStatus | undefined>(
+    analysis.preparation
+  );
+  const [prepRetryNonce, setPrepRetryNonce] = useState(0);
+  const prepRetryFailedRef = useRef(false);
+
+  const featureState = (feature: PreparedFeature) =>
+    preparation?.features?.[feature]?.status;
+  const isPreparing = (feature: PreparedFeature) =>
+    featureState(feature) === 'preparing';
+  const preparationFailed = (feature: PreparedFeature) =>
+    featureState(feature) === 'failed';
+  const retryPreparation = () => {
+    prepRetryFailedRef.current = true;
+    setPrepRetryNonce((n) => n + 1);
+  };
+
+  useEffect(() => {
+    if (analysis.file_id === 'demo_presentation') return;
+    let cancelled = false;
+    const sleep = (ms: number) =>
+      new Promise((resolve) => window.setTimeout(resolve, ms));
+    const refreshReadyContent = async () => {
+      try {
+        const [details, cards] = await Promise.all([
+          fetchProjectDetails(analysis.file_id),
+          fetchFlashcards(analysis.file_id).catch(() => null),
+        ]);
+        if (cancelled) return;
+        if (details.exam_note) {
+          setExamNote((prev) => prev ?? details.exam_note);
+          setExamNoteLanguage((prev) => prev ?? details.exam_note_language);
+        }
+        if (details.exam_questions) {
+          setExamQuestions((prev) => prev ?? details.exam_questions);
+          setExamQuestionsLanguage(
+            (prev) => prev ?? details.exam_questions_language
+          );
+        }
+        if (details.mindmap) {
+          setMindmap((prev) => prev ?? details.mindmap);
+          setMindmapLanguage((prev) => prev ?? details.mindmap_language);
+        }
+        if (cards) setFlashcards(cards);
+      } catch {
+        // Keep showing the preparing state; the loop retries.
+      }
+    };
+    const run = async () => {
+      for (let attempt = 0; attempt < 60 && !cancelled; attempt += 1) {
+        try {
+          const status = await prepareProject(
+            analysis.file_id,
+            prepRetryFailedRef.current
+          );
+          prepRetryFailedRef.current = false;
+          if (cancelled) return;
+          setPreparation(status);
+          await refreshReadyContent();
+          if (status.all_ready) return;
+          const stillPreparing = Object.values(status.features).some(
+            (f) => f.status === 'preparing'
+          );
+          if (!stillPreparing) return; // only failures left — retry is manual
+        } catch {
+          if (cancelled) return;
+        }
+        await sleep(3000);
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+    // Runs on project open and on manual preparation retry.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [analysis.file_id, prepRetryNonce]);
 
   const handleDeleteFlashcard = async (cardId: string) => {
     try {
@@ -979,6 +1064,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 cards={flashcards}
                 onDelete={handleDeleteFlashcard}
                 onSeek={handleSeek}
+                isPreparing={isPreparing('flashcards')}
               />
             )}
 
@@ -989,6 +1075,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                 questionsLanguage={examQuestionsLanguage}
                 languageLabel={examQuestionsLanguage}
                 isGenerating={isGeneratingExamQuestions}
+                isPreparing={isPreparing('exam_questions')}
+                preparationFailed={preparationFailed('exam_questions')}
+                onRetryPreparation={retryPreparation}
                 error={examQuestionsError}
                 onGenerate={() => handleGenerateExamQuestions(summaryLanguage)}
                 onSeek={handleExamQuestionSeek}
@@ -1051,29 +1140,31 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   )}
                 </div>
 
-                {isGeneratingMindMap ? (
-                  <p className="text-xs text-neutral-500 font-mono flex items-center gap-2 py-8">
-                    <span className="w-1.5 h-1.5 rounded-full bg-neutral-950 animate-pulse" />
-                    <span>Generating mind-map in {getSummaryLanguageLabel(summaryLanguage)}...</span>
-                  </p>
-                ) : mindmap ? (
+                {mindmap && !isGeneratingMindMap ? (
                   <MindMapDiagram mindmap={mindmap} onSeek={handleSeek} />
-                ) : (
+                ) : preparationFailed('mindmap') && !isGeneratingMindMap ? (
                   <div className="space-y-3 py-4">
                     <p className="text-xs text-neutral-600 leading-relaxed">
-                      Get a visual map of this lecture: the central topic in the middle, main
-                      chapters branching out, and sub-points under each. Click any node with a
-                      timestamp to jump straight to that moment in the video.
+                      The mind-map could not be prepared automatically. You can retry —
+                      the visual map of this lecture will appear here when it is ready.
                     </p>
                     <button
                       type="button"
-                      onClick={() => handleGenerateMindMap(summaryLanguage)}
-                      disabled={isGeneratingMindMap}
-                      className="px-4 py-2 rounded-sm bg-neutral-950 text-white hover:bg-neutral-800 text-xs font-mono font-medium disabled:opacity-50 transition-colors cursor-pointer"
+                      onClick={retryPreparation}
+                      className="px-4 py-2 rounded-sm bg-neutral-950 text-white hover:bg-neutral-800 text-xs font-mono font-medium transition-colors cursor-pointer"
                     >
-                      Generate mind-map
+                      Retry preparation
                     </button>
                   </div>
+                ) : (
+                  <p className="text-xs text-neutral-500 font-mono flex items-center gap-2 py-8">
+                    <span className="w-1.5 h-1.5 rounded-full bg-neutral-950 animate-pulse" />
+                    <span>
+                      {isGeneratingMindMap
+                        ? `Generating mind-map in ${getSummaryLanguageLabel(summaryLanguage)}...`
+                        : 'Preparing your mind-map — the whole lecture as a branching map. It will appear here automatically.'}
+                    </span>
+                  </p>
                 )}
 
                 {mindmapError && (
@@ -1111,10 +1202,14 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                     )}
                   </div>
 
-                  {isGeneratingExamNote ? (
+                  {isGeneratingExamNote || (!examNote && !preparationFailed('exam_note')) ? (
                     <p className="text-xs text-neutral-300 font-mono flex items-center gap-2">
                       <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />
-                      <span>Generating exam note in {getSummaryLanguageLabel(summaryLanguage)}...</span>
+                      <span>
+                        {isGeneratingExamNote
+                          ? `Generating exam note in ${getSummaryLanguageLabel(summaryLanguage)}...`
+                          : 'Preparing your exam note — key definitions, important concepts, formulas, must-remember points and likely questions will appear here automatically.'}
+                      </span>
                     </p>
                   ) : examNote ? (
                     <div className="space-y-4">
@@ -1237,16 +1332,15 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   ) : (
                     <div className="space-y-3">
                       <p className="text-xs text-neutral-300 leading-relaxed">
-                        Get a crisp exam-ready note: key definitions, important concepts,
-                        formulas, must-remember points and likely questions with one-line answers.
+                        The exam note could not be prepared automatically. You can retry —
+                        the crisp exam-ready note will appear here when it is ready.
                       </p>
                       <button
                         type="button"
-                        onClick={() => handleGenerateExamNote(summaryLanguage)}
-                        disabled={isGeneratingExamNote}
-                        className="px-4 py-2 rounded-sm bg-white text-neutral-950 hover:bg-neutral-200 text-xs font-mono font-medium disabled:opacity-50 transition-colors"
+                        onClick={retryPreparation}
+                        className="px-4 py-2 rounded-sm bg-white text-neutral-950 hover:bg-neutral-200 text-xs font-mono font-medium transition-colors"
                       >
-                        Generate exam note
+                        Retry preparation
                       </button>
                     </div>
                   )}
@@ -1494,34 +1588,50 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                                 [{formatTimestamp(item.timestamp_seconds!)}]
                               </button>
                             )}
-                            {/* KEYS -> FLASHCARD: turn this takeaway into a flip card */}
-                            <button
-                              type="button"
-                              disabled={flashcardBusyIdx === idx}
-                              onClick={() => {
-                                if (flashcardDoneIdx === idx) {
-                                  setActiveTab('flashcards');
-                                } else {
-                                  void handleMakeFlashcard(item, idx);
-                                }
-                              }}
-                              title={
-                                flashcardDoneIdx === idx
-                                  ? 'Saved — open the Flashcards tab'
-                                  : 'Make a flashcard from this takeaway'
-                              }
-                              className={`shrink-0 font-mono text-[10px] px-1.5 py-px rounded-sm border transition-colors cursor-pointer ${
-                                flashcardDoneIdx === idx
-                                  ? 'bg-neutral-950 text-white border-neutral-950'
-                                  : 'bg-white text-neutral-500 border-neutral-300 hover:border-neutral-950 hover:text-neutral-950'
-                              } disabled:opacity-50 disabled:cursor-wait`}
-                            >
-                              {flashcardBusyIdx === idx
-                                ? 'Making…'
-                                : flashcardDoneIdx === idx
-                                  ? '✓ Saved · View'
-                                  : 'Make flashcard'}
-                            </button>
+                            {/* Flashcards are pre-made for every takeaway; this
+                                opens the deck (manual make stays as a fallback). */}
+                            {(() => {
+                              const hasCard =
+                                flashcardDoneIdx === idx ||
+                                flashcards.some(
+                                  (c) => c.source_text?.trim() === item.text.trim()
+                                );
+                              const cardPreparing =
+                                !hasCard && isPreparing('flashcards');
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={flashcardBusyIdx === idx}
+                                  onClick={() => {
+                                    if (hasCard || cardPreparing) {
+                                      setActiveTab('flashcards');
+                                    } else {
+                                      void handleMakeFlashcard(item, idx);
+                                    }
+                                  }}
+                                  title={
+                                    hasCard
+                                      ? 'Saved — open the Flashcards tab'
+                                      : cardPreparing
+                                        ? 'Flashcard is being prepared — open the Flashcards tab'
+                                        : 'Make a flashcard from this takeaway'
+                                  }
+                                  className={`shrink-0 font-mono text-[10px] px-1.5 py-px rounded-sm border transition-colors cursor-pointer ${
+                                    hasCard
+                                      ? 'bg-neutral-950 text-white border-neutral-950'
+                                      : 'bg-white text-neutral-500 border-neutral-300 hover:border-neutral-950 hover:text-neutral-950'
+                                  } disabled:opacity-50 disabled:cursor-wait`}
+                                >
+                                  {flashcardBusyIdx === idx
+                                    ? 'Making…'
+                                    : hasCard
+                                      ? '✓ Saved · View'
+                                      : cardPreparing
+                                        ? 'Preparing…'
+                                        : 'Make flashcard'}
+                                </button>
+                              );
+                            })()}
                           </div>
                         </div>
                         </div>

@@ -179,7 +179,7 @@ function buildSections(
   } else if (!quiz || quiz.questions.length === 0) {
     quizBlocks.push({
       kind: 'p',
-      text: 'No quiz generated yet for this lecture. Generate a quiz from the Quiz tab first.',
+      text: 'The quiz for this lecture is still being prepared — open the Quiz tab in a moment.',
     });
   } else {
     quiz.questions.forEach((q, i) => {
@@ -216,7 +216,7 @@ function buildSections(
   if (!exam) {
     examBlocks.push({
       kind: 'p',
-      text: 'No exam note generated yet for this lecture. Generate one from the Exam Note section first.',
+      text: 'The exam note for this lecture is still being prepared — check the Notes tab in a moment.',
     });
   } else {
     if (exam.definitions.length > 0) {
@@ -281,7 +281,7 @@ function buildSections(
       id: 'quiz',
       label: 'Quiz',
       blocks: quizBlocks,
-      json: quiz ?? { generated: false, note: 'No quiz generated yet' },
+      json: quiz ?? { generated: false, note: 'Quiz still being prepared' },
     },
     { id: 'notes', label: 'Notes', blocks: noteBlocks, json: notes },
     {
@@ -570,11 +570,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({ isOpen, onClose, analy
         return `${analysis.transcript.length} segment${analysis.transcript.length === 1 ? '' : 's'}`;
       case 'quiz':
         if (!quizLoaded) return 'loading…';
-        return quiz ? `${quiz.questions.length} questions` : 'not generated yet';
+        return quiz ? `${quiz.questions.length} questions` : 'preparing…';
       case 'notes':
         return `${notes.length} note${notes.length === 1 ? '' : 's'}`;
       case 'examNote':
-        return analysis.exam_note ? 'ready' : 'not generated yet';
+        return analysis.exam_note ? 'ready' : 'preparing…';
       default:
         return '';
     }

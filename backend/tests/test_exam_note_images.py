@@ -162,7 +162,7 @@ async def test_generate_concept_image_parses_inline_data():
     assert uri == "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
     _, kwargs = fake_client.models.generate_content.call_args
     assert kwargs["model"] == gx.EXAM_NOTE_IMAGE_MODEL == "gemini-3.1-flash-image"
-    assert kwargs["config"].response_modalities == ["IMAGE"]
+    assert kwargs["config"].response_modalities == ["TEXT", "IMAGE"]
 
 
 @pytest.mark.asyncio
@@ -173,3 +173,23 @@ async def test_generate_concept_image_returns_none_when_no_image_part():
         fake_client, title="X", explanation="Y.", lang_desc="English",
     )
     assert uri is None
+
+
+@pytest.mark.asyncio
+async def test_generate_concept_image_falls_back_to_second_model():
+    """Primary image model failing must retry with the fallback model
+    instead of silently attaching no image."""
+    png_bytes = b"\x89PNG\r\n\x1a\nfallback-png"
+    part = SimpleNamespace(inline_data=SimpleNamespace(data=png_bytes, mime_type="image/png"))
+    candidate = SimpleNamespace(content=SimpleNamespace(parts=[part]))
+    fake_client = MagicMock()
+    fake_client.models.generate_content.side_effect = [
+        RuntimeError("404 model not available for this key"),
+        SimpleNamespace(candidates=[candidate]),
+    ]
+    uri = await gx._generate_concept_image(
+        fake_client, title="N-Queens", explanation="Queens on a board.", lang_desc="English",
+    )
+    assert uri == "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
+    models = [c.kwargs["model"] for c in fake_client.models.generate_content.call_args_list]
+    assert models == [gx.EXAM_NOTE_IMAGE_MODEL, gx.EXAM_NOTE_IMAGE_FALLBACK_MODEL]

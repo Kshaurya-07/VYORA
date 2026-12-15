@@ -295,6 +295,27 @@ def init_db():
         )
         """)
 
+        # 13. Feature Preparations Table (auto-preparation, step 2).
+        # One row per (project, feature): quiz / flashcards / exam_note /
+        # exam_questions / mindmap are pre-generated after processing (and
+        # backfilled on project open) so no feature needs a Generate click.
+        # This table only tracks generation state (pending/running/ready/
+        # failed + attempts) for resumability across serverless
+        # invocations; the generated content itself lives in the existing
+        # quizzes / flashcards / summaries storage.
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS feature_preparations (
+            project_id TEXT NOT NULL,
+            feature TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending', -- 'pending', 'running', 'ready', 'failed'
+            attempts INTEGER NOT NULL DEFAULT 0,
+            error_message TEXT,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (project_id, feature),
+            FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+        )
+        """)
+
         # Indexes for fast querying
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_transcripts_pid ON transcript_segments(project_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_chapters_pid ON chapters(project_id)")
@@ -328,6 +349,7 @@ def init_db():
             "chat_messages",
             "quizzes",
             "flashcards",
+            "feature_preparations",
         ):
             cursor.execute(f"ALTER TABLE {_table} ENABLE ROW LEVEL SECURITY")
 

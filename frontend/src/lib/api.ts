@@ -12,6 +12,7 @@ import {
   DoubtResponse,
   Flashcard,
   MindMap,
+  PreparationStatus,
 } from './types';
 import { KnowledgeGraphNode, KnowledgeGraphLink } from '../components/3d/KnowledgeMap3D';
 import { getSummaryLanguage } from '../components/LanguagePicker';
@@ -443,6 +444,43 @@ export async function localizeProject(projectId: string, language: string): Prom
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Localization failed' }));
     throw new Error(err.detail || 'Localization failed');
+  }
+
+  return await res.json();
+}
+
+/* ---------------- Auto-preparation (no Generate click) ---------------- */
+
+/** Readiness of the auto-prepared features (quiz/flashcards/exam note/...). */
+export async function fetchPreparation(projectId: string): Promise<PreparationStatus | null> {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/preparation`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error('Failed to load preparation status');
+  return await res.json();
+}
+
+/**
+ * Pre-generate every still-missing feature in the background and store the
+ * results. Called automatically when a project opens; each call continues
+ * whatever is left, so polling this until all_ready is the whole flow.
+ */
+export async function prepareProject(
+  projectId: string,
+  retryFailed: boolean = false
+): Promise<PreparationStatus> {
+  const key = getStoredApiKey();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (key) headers['X-Gemini-Api-Key'] = key;
+
+  const res = await fetch(`${API_BASE}/projects/${projectId}/prepare`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ retry_failed: retryFailed }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Preparation failed' }));
+    throw new Error(err.detail || 'Preparation failed');
   }
 
   return await res.json();

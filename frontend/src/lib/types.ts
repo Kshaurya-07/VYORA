@@ -103,6 +103,27 @@ export interface MindMap {
   children: MindMapNode[];
 }
 
+/** Auto-preparation state: every feature is pre-generated after processing. */
+export type PreparedFeature =
+  | 'quiz'
+  | 'flashcards'
+  | 'exam_note'
+  | 'exam_questions'
+  | 'mindmap';
+
+export interface PreparationStatus {
+  project_id: string;
+  language: string;
+  features: Record<
+    PreparedFeature,
+    { status: 'ready' | 'preparing' | 'failed'; attempts: number; error?: string | null }
+  >;
+  ready_count: number;
+  total: number;
+  all_ready: boolean;
+  any_failed: boolean;
+}
+
 export interface MediaAnalysisResult {
   file_id: string;
   filename: string;
@@ -124,6 +145,7 @@ export interface MediaAnalysisResult {
   exam_questions_language?: string;
   mindmap?: MindMap;
   mindmap_language?: string;
+  preparation?: PreparationStatus;
   simple_summary?: string;
   chapters: Chapter[];
   transcript: TranscriptSegment[];

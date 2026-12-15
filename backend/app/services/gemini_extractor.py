@@ -703,6 +703,10 @@ async def localize_analysis_text(
 # the stored exam_note JSON — no extra DB columns). Image generation is
 # best-effort: any failure is swallowed and the text note is returned as-is.
 EXAM_NOTE_IMAGE_MODEL = "gemini-3.1-flash-image"
+# Fallback if the primary image model errors or returns no image (the
+# primary ID is a valid GA model, but image quota/availability varies by
+# key tier — silently attaching 0 images was the observed failure).
+EXAM_NOTE_IMAGE_FALLBACK_MODEL = "gemini-2.5-flash-image"
 MAX_EXAM_NOTE_IMAGES = 3
 EXAM_NOTE_IMAGE_TIMEOUT_SECONDS = 15
 
@@ -758,29 +762,49 @@ async def _generate_concept_image(
     returns no image. Raises on API/timeout errors — callers must catch.
     """
     prompt = _build_concept_image_prompt(title, explanation, lang_desc)
+    # TEXT+IMAGE: some image models reject an IMAGE-only modality list.
     config = types.GenerateContentConfig(
-        response_modalities=["IMAGE"],
+        response_modalities=["TEXT", "IMAGE"],
         safety_settings=STANDARD_SAFETY_SETTINGS,
     )
-    response = await asyncio.wait_for(
-        asyncio.to_thread(
-            client.models.generate_content,
-            model=model,
-            contents=prompt,
-            config=config,
-        ),
-        timeout=timeout_seconds,
-    )
-    candidates = getattr(response, "candidates", None) or []
-    for candidate in candidates:
-        content = getattr(candidate, "content", None)
-        for part in getattr(content, "parts", None) or []:
-            inline = getattr(part, "inline_data", None)
-            if inline and getattr(inline, "data", None):
-                mime = getattr(inline, "mime_type", None) or "image/png"
-                raw = inline.data
-                b64 = raw if isinstance(raw, str) else base64.b64encode(raw).decode("ascii")
-                return f"data:{mime};base64,{b64}"
+    models_to_try = [model]
+    if model != EXAM_NOTE_IMAGE_FALLBACK_MODEL:
+        models_to_try.append(EXAM_NOTE_IMAGE_FALLBACK_MODEL)
+    last_error: Optional[Exception] = None
+    for attempt_model in models_to_try:
+        try:
+            response = await asyncio.wait_for(
+                asyncio.to_thread(
+                    client.models.generate_content,
+                    model=attempt_model,
+                    contents=prompt,
+                    config=config,
+                ),
+                timeout=timeout_seconds,
+            )
+        except Exception as e:
+            last_error = e
+            logger.warning(
+                "[VYORA AI] Exam-note image model %s failed for '%s': %s",
+                attempt_model, title, sanitize_error_message(e),
+            )
+            continue
+        candidates = getattr(response, "candidates", None) or []
+        for candidate in candidates:
+            content = getattr(candidate, "content", None)
+            for part in getattr(content, "parts", None) or []:
+                inline = getattr(part, "inline_data", None)
+                if inline and getattr(inline, "data", None):
+                    mime = getattr(inline, "mime_type", None) or "image/png"
+                    raw = inline.data
+                    b64 = raw if isinstance(raw, str) else base64.b64encode(raw).decode("ascii")
+                    return f"data:{mime};base64,{b64}"
+        logger.warning(
+            "[VYORA AI] Exam-note image model %s returned no image for '%s'",
+            attempt_model, title,
+        )
+    if last_error is not None:
+        raise last_error
     return None
 
 

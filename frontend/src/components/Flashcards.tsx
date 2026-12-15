@@ -7,6 +7,8 @@ interface FlashcardsPanelProps {
   cards: Flashcard[];
   onDelete: (cardId: string) => void;
   onSeek?: (seconds: number) => void;
+  /** Auto-preparation in progress — cards appear on their own. */
+  isPreparing?: boolean;
 }
 
 /**
@@ -20,6 +22,7 @@ export const FlashcardsPanel: React.FC<FlashcardsPanelProps> = ({
   cards,
   onDelete,
   onSeek,
+  isPreparing,
 }) => {
   const [index, setIndex] = useState(0);
   const [flipped, setFlipped] = useState(false);
@@ -36,10 +39,13 @@ export const FlashcardsPanel: React.FC<FlashcardsPanelProps> = ({
   if (cards.length === 0) {
     return (
       <div className="py-10 px-4 text-center space-y-2">
-        <p className="text-sm font-semibold text-neutral-950">No flashcards yet</p>
+        <p className="text-sm font-semibold text-neutral-950">
+          {isPreparing ? 'Preparing your flashcards…' : 'No flashcards yet'}
+        </p>
         <p className="text-xs text-neutral-500">
-          Tap &lsquo;Make flashcard&rsquo; on any key takeaway to turn it into a
-          flip card for revision.
+          {isPreparing
+            ? 'A flip card is being made from every key takeaway — they will appear here automatically.'
+            : 'Tap ‘Make flashcard’ on any key takeaway to turn it into a flip card for revision.'}
         </p>
       </div>
     );

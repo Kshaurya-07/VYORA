@@ -372,6 +372,30 @@ async def process_media_background_job(
             file_id=project_id,
         )
 
+        # Auto-preparation (step 2): the job is already COMPLETED so the
+        # user can open the workspace right away; pre-generate quiz,
+        # flashcards, exam note, exam questions and mind-map in the
+        # background of this same invocation so every feature tab shows
+        # ready content with no Generate click. Best-effort and
+        # resumable — anything unfinished here is continued by the
+        # prepare endpoint when the project is opened.
+        try:
+            from app.services.preparation_service import prepare_project_features
+            await prepare_project_features(project_id, api_key=api_key)
+        except Exception as prep_exc:
+            log_diagnostic(
+                event="PREPARATION_DEFERRED",
+                job_id=job_id,
+                correlation_id=corr_id,
+                stage="COMPLETED",
+                elapsed_seconds=time.time() - job_start_time,
+                status="INFO",
+                error_class=prep_exc.__class__.__name__,
+                error_message=sanitize_error_message(prep_exc),
+                model_id=final_model,
+                file_id=project_id,
+            )
+
     except Exception as exc:
         sanitized_err = sanitize_error_message(exc)
         update_job_status(

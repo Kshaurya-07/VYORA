@@ -95,6 +95,11 @@ from app.services.url_ingestion_service import (
     ingest_remote_media_url,
     validate_url_security,
 )
+from app.services.preparation_service import (
+    get_preparation_status,
+    prepare_project_features,
+    mark_feature_ready,
+)
 
 import logging
 logger = logging.getLogger("vyora.api")
@@ -201,6 +206,10 @@ class DoubtRequest(BaseModel):
 class IngestUrlRequest(BaseModel):
     url: str
     title: Optional[str] = None
+
+class PrepareRequest(BaseModel):
+    # Manual retry after a feature exhausted its automatic attempts.
+    retry_failed: bool = False
 
 # ----------------- Health & Configuration -----------------
 @app.get("/api/system/model-status")
@@ -719,7 +728,45 @@ async def get_project_details(project_id: str):
             "action_items": action_items,
             "sentiment_and_tone": sentiment_and_tone,
             "created_at": proj["created_at"],
+            # Auto-preparation state (quiz/flashcards/exam note/exam
+            # questions/mind-map): ready content is already in the fields
+            # above / their endpoints; this only says what is still
+            # being prepared in the background.
+            "preparation": get_preparation_status(project_id),
         }
+
+# ----------------- Auto-preparation (no Generate click) -----------------
+@app.get("/api/projects/{project_id}/preparation")
+async def get_project_preparation(project_id: str):
+    """Readiness of the auto-prepared features for a project."""
+    status_payload = get_preparation_status(project_id)
+    if status_payload is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return status_payload
+
+@app.post("/api/projects/{project_id}/prepare")
+async def prepare_project(
+    project_id: str,
+    req: PrepareRequest = PrepareRequest(),
+    x_gemini_api_key: Optional[str] = Header(None),
+):
+    """Pre-generate every still-missing feature and store the results.
+
+    Called automatically when a completed project is opened (backfills
+    older projects too) and polled while anything is still preparing.
+    Each call claims and generates the missing features concurrently;
+    work is resumable across invocations via feature_preparations, so a
+    later call continues whatever an earlier one could not finish.
+    Returns the per-feature preparation status.
+    """
+    status_payload = await prepare_project_features(
+        project_id,
+        api_key=x_gemini_api_key,
+        retry_failed=req.retry_failed,
+    )
+    if status_payload is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return status_payload
 
 @app.delete("/api/projects/{project_id}")
 async def delete_project(project_id: str):
@@ -1348,6 +1395,7 @@ async def get_or_generate_exam_note(
         ))
         conn.commit()
 
+    mark_feature_ready(project_id, "exam_note")
     return {"exam_note": note.model_dump(), "exam_note_language": language}
 
 @app.post("/api/projects/{project_id}/exam-questions")
@@ -1454,6 +1502,7 @@ async def get_or_generate_exam_questions(
         ))
         conn.commit()
 
+    mark_feature_ready(project_id, "exam_questions")
     return {"exam_questions": [q.model_dump() for q in questions], "exam_questions_language": language}
 
 @app.post("/api/projects/{project_id}/mindmap")
@@ -1561,6 +1610,7 @@ async def get_or_generate_mindmap(
         ))
         conn.commit()
 
+    mark_feature_ready(project_id, "mindmap")
     return {"mindmap": tree.model_dump(), "mindmap_language": language}
 
 @app.post("/api/projects/{project_id}/doubt")
@@ -1733,11 +1783,13 @@ async def generate_project_quiz(
             )
 
     key = req.api_key or x_gemini_api_key
-    return await generate_quiz(
+    quiz = await generate_quiz(
         file_id=project_id,
         num_questions=req.num_questions,
         api_key=key,
     )
+    mark_feature_ready(project_id, "quiz")
+    return quiz
 
 
 @app.get("/api/projects/{project_id}/quiz", response_model=Quiz)
