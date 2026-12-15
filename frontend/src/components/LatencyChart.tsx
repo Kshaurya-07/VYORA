@@ -234,8 +234,8 @@ export const LatencyChart: React.FC = () => {
           }}
         >
           <div className="flex items-center justify-between gap-4 text-[10px] text-neutral-400 border-b border-neutral-800 pb-1 mb-1">
-            <span>{activePoint.id}</span>
-            <span className="text-emerald-400">READY</span>
+            <span>Sample · {activePoint.id}</span>
+            <span className="text-neutral-400">SAMPLE</span>
           </div>
           <div className="font-semibold text-white truncate max-w-[180px]">{activePoint.label}</div>
           <div className="flex items-center gap-3 text-[11px] text-neutral-300 mt-1">

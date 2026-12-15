@@ -2,7 +2,7 @@
 
 Verifies generation returns a valid tree and stores it, the stored map is
 re-used on a repeat call in the same language (no second Gemini call), a
-language switch re-generates, a Gemini failure returns 500 and stores
+language switch re-generates, a Gemini failure returns a clean 502 and stores
 nothing, and an unknown project id returns 404.
 """
 import json
@@ -167,14 +167,14 @@ def test_mindmap_falls_back_to_stored_summary_language():
     assert mock_gen.call_args.kwargs["language"] == "Hinglish"
 
 
-def test_mindmap_gemini_failure_returns_500_and_stores_nothing():
+def test_mindmap_gemini_failure_returns_502_and_stores_nothing():
     project_id = "mindmap_failure"
     _seed_project_with_summary(project_id)
 
     mock_gen = AsyncMock(side_effect=Exception("Gemini is down"))
     with patch("app.main.generate_mindmap", mock_gen):
         response = client.post(f"/api/projects/{project_id}/mindmap", json={"summary_language": "English"})
-    assert response.status_code == 500
+    assert response.status_code == 502
     assert "Mind-map generation failed" in response.json()["detail"]
     assert mock_gen.call_count == 1
 

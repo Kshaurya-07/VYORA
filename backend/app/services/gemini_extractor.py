@@ -524,6 +524,105 @@ def save_cache_result(result: MediaAnalysisResult):
     except Exception:
         pass
 
+# --- Resilient lightweight generation -------------------------------------
+# The exam-note / exam-questions / mind-map / doubt / localize calls are
+# single lightweight text calls. Previously a transient Gemini failure
+# (503/429/timeout/empty reply) surfaced as a raw 500 and the user had to
+# retry manually (mind-map 500 once, worked on retry). This helper retries
+# ONCE on transient failures, falls back to the next curated model when the
+# selected model is unavailable, and maps everything else to a clean
+# HTTPException via map_gemini_error — never a raw stack-trace 500.
+_TRANSIENT_MARKERS = (
+    "429", "503", "504", "resource_exhausted", "unavailable", "overloaded",
+    "deadline_exceeded", "timed out", "timeout", "rate limit", "quota",
+)
+_MODEL_UNAVAILABLE_MARKERS = ("404", "not_found", "not found", "no longer available")
+GENERATION_ATTEMPT_TIMEOUT_SECONDS = 45
+
+
+def _is_transient_gemini_error(err_text: str) -> bool:
+    low = err_text.lower()
+    return any(m in low for m in _TRANSIENT_MARKERS)
+
+
+def _is_model_unavailable_error(err_text: str) -> bool:
+    low = err_text.lower()
+    return any(m in low for m in _MODEL_UNAVAILABLE_MARKERS)
+
+
+async def _call_gemini_resilient(client, model, contents, config, action, api_key=None):
+    """One Gemini generate_content call with a single retry/fallback.
+
+    Returns (response, model_used). Raises a clean HTTPException on failure.
+    """
+    current_model = model
+    retried_transient = False
+    fell_back_model = False
+    while True:
+        try:
+            response = await asyncio.wait_for(
+                asyncio.to_thread(
+                    client.models.generate_content,
+                    model=current_model,
+                    contents=contents,
+                    config=config,
+                ),
+                timeout=GENERATION_ATTEMPT_TIMEOUT_SECONDS,
+            )
+            return response, current_model
+        except asyncio.TimeoutError:
+            if not retried_transient:
+                retried_transient = True
+                logger.warning(f"[VYORA AI] {action} timed out on '{current_model}'; retrying once.")
+                continue
+            raise HTTPException(
+                status_code=504,
+                detail=f"{action} timed out contacting the AI service. Please try again in a moment.",
+            )
+        except HTTPException:
+            raise
+        except Exception as e:
+            clean_err = sanitize_error_message(e)
+            if _is_model_unavailable_error(clean_err) and not fell_back_model:
+                fell_back_model = True
+                next_model = blacklist_failed_model(current_model, api_key=api_key, reason=clean_err)
+                if next_model and next_model != current_model:
+                    logger.warning(f"[VYORA AI] {action}: model '{current_model}' unavailable; falling back to '{next_model}'.")
+                    current_model = next_model
+                    continue
+            if _is_transient_gemini_error(clean_err) and not retried_transient:
+                retried_transient = True
+                logger.warning(f"[VYORA AI] {action} transient failure on '{current_model}' ({clean_err}); retrying once.")
+                await asyncio.sleep(1.5)
+                continue
+            raise map_gemini_error(e, action=action, model_name=current_model)
+
+
+async def _generate_structured_resilient(client, model, prompt, config, schema_model, stage_name, action, api_key=None):
+    """Structured-output call + parse, retrying once on an empty/invalid reply."""
+    current_model = model
+    for attempt in (1, 2):
+        response, current_model = await _call_gemini_resilient(
+            client, current_model, prompt, config, action, api_key=api_key,
+        )
+        try:
+            return parse_structured_gemini_response(
+                response=response,
+                schema_model=schema_model,
+                stage_name=stage_name,
+                model_name=current_model,
+            )
+        except HTTPException as e:
+            # Empty (502) / unparseable (500) model reply: one fresh attempt
+            # usually succeeds; after that, surface a clean 502.
+            if attempt == 1:
+                logger.warning(f"[VYORA AI] {action}: unusable Gemini reply ({e.detail}); retrying once.")
+                continue
+            raise HTTPException(
+                status_code=502,
+                detail=f"{action} failed — the AI returned an unusable response. Please try again in a moment.",
+            )
+
 async def localize_analysis_text(
     executive_summary: str,
     key_takeaways: Any,
@@ -554,7 +653,7 @@ async def localize_analysis_text(
         (t.text if hasattr(t, "text") else str(t)) for t in (key_takeaways or [])
     ]
 
-    model, _selection_mode, _ = get_active_model_selection(api_key=resolved_key)
+    model, _selection_mode, _ = get_active_model_selection(api_key=resolved_key, allow_network=False)
     client = genai.Client(
         api_key=resolved_key.strip(),
         http_options=types.HttpOptions(timeout=60000),
@@ -587,17 +686,11 @@ async def localize_analysis_text(
         max_output_tokens=4096,
         safety_settings=STANDARD_SAFETY_SETTINGS,
     )
-    response = await asyncio.to_thread(
-        client.models.generate_content,
-        model=model,
-        contents=prompt,
-        config=gen_config,
-    )
-    parsed = parse_structured_gemini_response(
-        response=response,
+    parsed = await _generate_structured_resilient(
+        client, model, prompt, gen_config,
         schema_model=LocalizedSummaryExtraction,
-        stage_name="LOCALIZE_SUMMARY",
-        model_name=model,
+        stage_name="LOCALIZE_SUMMARY", action="Localization",
+        api_key=resolved_key,
     )
     if not isinstance(parsed, LocalizedSummaryExtraction):
         parsed = LocalizedSummaryExtraction(**parsed)
@@ -611,7 +704,7 @@ async def localize_analysis_text(
 # best-effort: any failure is swallowed and the text note is returned as-is.
 EXAM_NOTE_IMAGE_MODEL = "gemini-3.1-flash-image"
 MAX_EXAM_NOTE_IMAGES = 3
-EXAM_NOTE_IMAGE_TIMEOUT_SECONDS = 30
+EXAM_NOTE_IMAGE_TIMEOUT_SECONDS = 15
 
 
 def _strip_image_data_uri_from_schema(schema_obj: Any) -> None:
@@ -628,6 +721,12 @@ def _strip_image_data_uri_from_schema(schema_obj: Any) -> None:
         required = getattr(items_schema, "required", None)
         if required and "image_data_uri" in required:
             required.remove("image_data_uri")
+        # Gemini rejects a schema whose property_ordering names a property
+        # that no longer exists (fast 400) — strip it there too. This was
+        # the deterministic exam-note 500.
+        ordering = getattr(items_schema, "property_ordering", None)
+        if ordering and "image_data_uri" in ordering:
+            ordering.remove("image_data_uri")
     except Exception as e:
         logger.warning(f"[VYORA AI] Could not strip image_data_uri from exam-note schema: {e}")
 
@@ -771,7 +870,7 @@ async def generate_exam_note(
     ]
     source_text = "\n\n".join(source_parts)[:12000]
 
-    model, _selection_mode, _ = get_active_model_selection(api_key=resolved_key)
+    model, _selection_mode, _ = get_active_model_selection(api_key=resolved_key, allow_network=False)
     client = genai.Client(
         api_key=resolved_key.strip(),
         http_options=types.HttpOptions(timeout=60000),
@@ -812,17 +911,11 @@ async def generate_exam_note(
         max_output_tokens=4096,
         safety_settings=STANDARD_SAFETY_SETTINGS,
     )
-    response = await asyncio.to_thread(
-        client.models.generate_content,
-        model=model,
-        contents=prompt,
-        config=gen_config,
-    )
-    parsed = parse_structured_gemini_response(
-        response=response,
+    parsed = await _generate_structured_resilient(
+        client, model, prompt, gen_config,
         schema_model=ExamNote,
-        stage_name="EXAM_NOTE",
-        model_name=model,
+        stage_name="EXAM_NOTE", action="Exam note generation",
+        api_key=resolved_key,
     )
     if not isinstance(parsed, ExamNote):
         parsed = ExamNote(**parsed)
@@ -895,7 +988,7 @@ async def generate_exam_questions(
     ]
     source_text = "\n\n".join(source_parts)[:12000]
 
-    model, _selection_mode, _ = get_active_model_selection(api_key=resolved_key)
+    model, _selection_mode, _ = get_active_model_selection(api_key=resolved_key, allow_network=False)
     client = genai.Client(
         api_key=resolved_key.strip(),
         http_options=types.HttpOptions(timeout=60000),
@@ -934,17 +1027,11 @@ async def generate_exam_questions(
         max_output_tokens=4096,
         safety_settings=STANDARD_SAFETY_SETTINGS,
     )
-    response = await asyncio.to_thread(
-        client.models.generate_content,
-        model=model,
-        contents=prompt,
-        config=gen_config,
-    )
-    parsed = parse_structured_gemini_response(
-        response=response,
+    parsed = await _generate_structured_resilient(
+        client, model, prompt, gen_config,
         schema_model=ExamQuestionsResult,
-        stage_name="EXAM_QUESTIONS",
-        model_name=model,
+        stage_name="EXAM_QUESTIONS", action="Exam questions generation",
+        api_key=resolved_key,
     )
     if not isinstance(parsed, ExamQuestionsResult):
         parsed = ExamQuestionsResult(**parsed)
@@ -1016,7 +1103,7 @@ async def generate_mindmap(
     ]
     source_text = "\n\n".join(source_parts)[:12000]
 
-    model, _selection_mode, _ = get_active_model_selection(api_key=resolved_key)
+    model, _selection_mode, _ = get_active_model_selection(api_key=resolved_key, allow_network=False)
     client = genai.Client(
         api_key=resolved_key.strip(),
         http_options=types.HttpOptions(timeout=60000),
@@ -1051,17 +1138,11 @@ async def generate_mindmap(
         max_output_tokens=4096,
         safety_settings=STANDARD_SAFETY_SETTINGS,
     )
-    response = await asyncio.to_thread(
-        client.models.generate_content,
-        model=model,
-        contents=prompt,
-        config=gen_config,
-    )
-    parsed = parse_structured_gemini_response(
-        response=response,
+    parsed = await _generate_structured_resilient(
+        client, model, prompt, gen_config,
         schema_model=MindMapGenerationResult,
-        stage_name="MINDMAP",
-        model_name=model,
+        stage_name="MINDMAP", action="Mind-map generation",
+        api_key=resolved_key,
     )
     if not isinstance(parsed, MindMapGenerationResult):
         parsed = MindMapGenerationResult(**parsed)
@@ -1105,7 +1186,7 @@ async def explain_doubt(
 
     lang_desc = SUMMARY_LANGUAGE_DESCRIPTIONS.get(lang, lang)
 
-    model, _selection_mode, _ = get_active_model_selection(api_key=resolved_key)
+    model, _selection_mode, _ = get_active_model_selection(api_key=resolved_key, allow_network=False)
     client = genai.Client(
         api_key=resolved_key.strip(),
         http_options=types.HttpOptions(timeout=60000),
@@ -1133,13 +1214,18 @@ async def explain_doubt(
         max_output_tokens=1024,
         safety_settings=STANDARD_SAFETY_SETTINGS,
     )
-    response = await asyncio.to_thread(
-        client.models.generate_content,
-        model=model,
-        contents=prompt,
-        config=gen_config,
-    )
-    explanation = get_response_text(response).strip()
+    explanation = ""
+    current_model = model
+    for attempt in (1, 2):
+        response, current_model = await _call_gemini_resilient(
+            client, current_model, prompt, gen_config,
+            action="Doubt explanation", api_key=resolved_key,
+        )
+        explanation = get_response_text(response).strip()
+        if explanation:
+            break
+        if attempt == 1:
+            logger.warning("[VYORA AI] Doubt explanation returned empty text; retrying once.")
     if not explanation:
         raise HTTPException(
             status_code=502,

@@ -1310,14 +1310,29 @@ async def get_or_generate_exam_note(
         transcript = [{"text": t["text"]} for t in cursor.fetchall()]
 
     key = x_gemini_api_key or get_api_key()
-    note = await generate_exam_note(
-        executive_summary=executive_summary,
-        key_takeaways=key_takeaways,
-        chapters=chapters,
-        transcript=transcript,
-        language=language,
-        api_key=key,
-    )
+    try:
+        note = await generate_exam_note(
+            executive_summary=executive_summary,
+            key_takeaways=key_takeaways,
+            chapters=chapters,
+            transcript=transcript,
+            language=language,
+            api_key=key,
+        )
+    except HTTPException as e:
+        # Clean, user-readable error (never a raw 500); nothing is stored.
+        if e.status_code in (400, 401, 403, 404, 429):
+            raise
+        raise HTTPException(
+            status_code=502,
+            detail=f"Exam note generation failed: {e.detail} Please try again in a moment.",
+        )
+    except Exception as e:
+        logger.warning(f"[VYORA AI] Exam note generation failed for project {project_id}: {sanitize_error_message(e)}")
+        raise HTTPException(
+            status_code=502,
+            detail="Exam note generation failed — the AI service is unavailable. Please try again in a moment.",
+        )
 
     with get_db() as conn:
         cursor = conn.cursor()
@@ -1401,14 +1416,29 @@ async def get_or_generate_exam_questions(
         transcript = [{"text": t["text"]} for t in cursor.fetchall()]
 
     key = x_gemini_api_key or get_api_key()
-    questions = await generate_exam_questions(
-        executive_summary=executive_summary,
-        key_takeaways=key_takeaways,
-        chapters=chapters,
-        transcript=transcript,
-        language=language,
-        api_key=key,
-    )
+    try:
+        questions = await generate_exam_questions(
+            executive_summary=executive_summary,
+            key_takeaways=key_takeaways,
+            chapters=chapters,
+            transcript=transcript,
+            language=language,
+            api_key=key,
+        )
+    except HTTPException as e:
+        # Clean, user-readable error (never a raw 500); nothing is stored.
+        if e.status_code in (400, 401, 403, 404, 429):
+            raise
+        raise HTTPException(
+            status_code=502,
+            detail=f"Exam questions generation failed: {e.detail} Please try again in a moment.",
+        )
+    except Exception as e:
+        logger.warning(f"[VYORA AI] Exam questions generation failed for project {project_id}: {sanitize_error_message(e)}")
+        raise HTTPException(
+            status_code=502,
+            detail="Exam questions generation failed — the AI service is unavailable. Please try again in a moment.",
+        )
 
     with get_db() as conn:
         cursor = conn.cursor()
@@ -1442,7 +1472,7 @@ async def get_or_generate_mindmap(
     If a map already exists for the requested language it is returned
     without calling Gemini; a different language re-generates (one call)
     and overwrites the stored map. A failed Gemini call (or an invalid
-    tree) returns a 500 with a clear error and stores nothing.
+    tree) returns a clean 502 error and stores nothing.
     """
     # Resolve the effective language first (400 on unknown values).
     if req.summary_language is not None:
@@ -1503,15 +1533,17 @@ async def get_or_generate_mindmap(
         )
     except HTTPException as e:
         # A Gemini failure (401/502 from the service, or an invalid tree)
-        # is a generation failure: 500, clear message, nothing stored.
+        # is a generation failure: clean 502, clear message, nothing stored.
+        if e.status_code in (400, 401, 403, 404, 429):
+            raise
         raise HTTPException(
-            status_code=500,
-            detail=f"Mind-map generation failed: {e.detail}",
+            status_code=502,
+            detail=f"Mind-map generation failed: {e.detail} Please try again in a moment.",
         )
     except Exception as e:
         logger.warning(f"[VYORA AI] Mind-map generation failed for project {project_id}: {sanitize_error_message(e)}")
         raise HTTPException(
-            status_code=500,
+            status_code=502,
             detail="Mind-map generation failed — the AI service is unavailable. Please try again in a moment.",
         )
 
