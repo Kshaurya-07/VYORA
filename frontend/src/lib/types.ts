@@ -103,13 +103,47 @@ export interface MindMap {
   children: MindMapNode[];
 }
 
+/** Typed relation between two concepts (direction fixed by type). */
+export type ConceptRelationType =
+  | 'parent_of' // source is the broader parent topic of target
+  | 'prerequisite_of' // source must be understood before target
+  | 'part_of' // source is a component/part of target
+  | 'leads_to' // source leads to / causes / results in target
+  | 'example_of' // source is an example of target
+  | 'related_to';
+
+export interface ConceptNode {
+  id: string;
+  label: string;
+  explanation: string;
+  /** 3 = core concept, 2 = important, 1 = supporting detail. */
+  importance: number;
+  chapter?: string;
+  timestamp_seconds?: number | null;
+}
+
+export interface ConceptRelation {
+  source: string;
+  target: string;
+  type: ConceptRelationType;
+  label?: string;
+}
+
+/** Interactive concept graph (step 4, EDT-013), stored per project. */
+export interface ConceptGraph {
+  title: string;
+  concepts: ConceptNode[];
+  relations: ConceptRelation[];
+}
+
 /** Auto-preparation state: every feature is pre-generated after processing. */
 export type PreparedFeature =
   | 'quiz'
   | 'flashcards'
   | 'exam_note'
   | 'exam_questions'
-  | 'mindmap';
+  | 'mindmap'
+  | 'concept_graph';
 
 export interface PreparationStatus {
   project_id: string;
@@ -145,6 +179,8 @@ export interface MediaAnalysisResult {
   exam_questions_language?: string;
   mindmap?: MindMap;
   mindmap_language?: string;
+  concept_graph?: ConceptGraph;
+  concept_graph_language?: string;
   preparation?: PreparationStatus;
   simple_summary?: string;
   chapters: Chapter[];

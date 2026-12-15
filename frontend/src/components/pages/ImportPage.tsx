@@ -131,8 +131,14 @@ export const ImportPage: React.FC<ImportPageProps> = ({
           fileId = cachedUploadedFile.fileId;
           setStatusMessage('Reusing uploaded video container from server storage (zero upload delay)...');
         } else {
-          setStatusMessage('Streaming media directly to backend storage in 64KB chunks...');
-          const uploaded = await uploadMedia(selectedFile);
+          setStatusMessage('Uploading media...');
+          const uploaded = await uploadMedia(selectedFile, (progress) => {
+            // Chunked upload progress for large files (any size).
+            setProgressPercent(Math.max(10, Math.round(progress.percent * 0.3)));
+            setStatusMessage(
+              `Uploading media in resumable chunks... ${progress.percent}% (${formatFileSize(progress.uploadedBytes)} / ${formatFileSize(progress.totalBytes)})`
+            );
+          });
           fileId = uploaded.file_id;
           setCachedUploadedFile({ file: selectedFile, fileId: uploaded.file_id });
         }
@@ -284,7 +290,7 @@ export const ImportPage: React.FC<ImportPageProps> = ({
                         Click or drag media file to this area
                       </p>
                       <p className="text-[11px] text-neutral-500 font-mono">
-                        MP4, WebM, MOV, MKV, AVI, TS (Up to 500 MB)
+                        MP4, WebM, MOV, MKV, AVI, TS · Any size — large files upload in resumable chunks
                       </p>
                     </div>
                   )}

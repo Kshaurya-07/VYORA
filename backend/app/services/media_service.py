@@ -104,6 +104,21 @@ def validate_media_file_content(filepath: Path, max_bytes: int = MAX_MEDIA_FILE_
     except Exception as e:
         return False, f"Failed to read file header: {str(e)}"
 
+    return validate_media_header(ext, header)
+
+
+def validate_media_header(ext: str, header: bytes) -> Tuple[bool, str]:
+    """Container magic-byte check on a header slice (no size limit).
+
+    Shared by the single-shot upload (whole file on disk) and the chunked
+    upload (only the first chunk's bytes are inspected, so a file of any
+    size is validated without assembling it).
+    """
+    ext = ext.lower()
+    if ext not in SUPPORTED_MEDIA_EXTENSIONS:
+        supported_str = ", ".join(sorted(SUPPORTED_MEDIA_EXTENSIONS.keys()))
+        return False, f"Unsupported file extension '{ext}'. Supported formats: {supported_str}."
+
     if len(header) < 4:
         return False, "File is truncated or too small to be valid media."
 

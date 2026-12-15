@@ -43,6 +43,7 @@ from app.models.schemas import (
     Quiz,
     QuizGenerateRequest,
     ExamQuestion,
+    ConceptGraph,
     Flashcard,
     DEFAULT_SUMMARY_LANGUAGE,
     normalize_summary_language,
@@ -67,6 +68,7 @@ from app.services.gemini_extractor import (
     generate_exam_note,
     generate_exam_questions,
     generate_mindmap,
+    generate_concept_graph,
     explain_doubt,
 )
 from app.services.qa_service import answer_media_question
@@ -90,6 +92,22 @@ from app.services.pipeline_service import (
     recover_all_stale_jobs,
     update_job_status,
     ACTIVE_JOBS,
+    initial_step_state,
+    advance_stepped_job,
+    run_stepped_job_loop,
+    is_stepped_job,
+    public_job_status,
+)
+from app.services.chunked_upload_service import (
+    init_upload_session,
+    store_chunk,
+    get_session as get_upload_session,
+    complete_upload_session,
+    delete_upload_session,
+    chunked_range_stream,
+    is_chunked_file_path,
+    upload_id_from_file_path,
+    CHUNK_SIZE_BYTES,
 )
 from app.services.url_ingestion_service import (
     ingest_remote_media_url,
@@ -189,6 +207,15 @@ class MindMapRequest(BaseModel):
     # global summary-language setting; unknown values -> 400.
     summary_language: Optional[str] = None
 
+class ConceptGraphRequest(BaseModel):
+    # Optional language override. If omitted, falls back to the project's
+    # stored summary_language (or "English"). Same accepted values as the
+    # global summary-language setting; unknown values -> 400.
+    summary_language: Optional[str] = None
+    # Regenerate button: force a fresh graph even when a stored one exists
+    # for the same language (normal calls return the stored graph).
+    force: bool = False
+
 class DoubtRequest(BaseModel):
     # The text the user did not understand: a chapter title/summary, a
     # key takeaway, or a transcript line.
@@ -210,6 +237,13 @@ class IngestUrlRequest(BaseModel):
 class PrepareRequest(BaseModel):
     # Manual retry after a feature exhausted its automatic attempts.
     retry_failed: bool = False
+
+class ChunkedUploadInitRequest(BaseModel):
+    filename: str
+    total_size: int
+    # name+size+lastModified fingerprint from the browser, so an
+    # interrupted upload of the same file resumes instead of restarting.
+    fingerprint: Optional[str] = None
 
 # ----------------- Health & Configuration -----------------
 @app.get("/api/system/model-status")
@@ -643,6 +677,13 @@ async def get_project_details(project_id: str):
             except Exception:
                 mindmap = None
         mindmap_language = summary_row["mindmap_language"] if summary_row and "mindmap_language" in summary_row.keys() and summary_row["mindmap_language"] else None
+        concept_graph = None
+        if summary_row and "concept_graph" in summary_row.keys() and summary_row["concept_graph"]:
+            try:
+                concept_graph = json.loads(summary_row["concept_graph"])
+            except Exception:
+                concept_graph = None
+        concept_graph_language = summary_row["concept_graph_language"] if summary_row and "concept_graph_language" in summary_row.keys() and summary_row["concept_graph_language"] else None
 
         # Chapters
         cursor.execute("SELECT * FROM chapters WHERE project_id = %s ORDER BY start_time ASC", (project_id,))
@@ -721,6 +762,8 @@ async def get_project_details(project_id: str):
             "exam_questions_language": exam_questions_language,
             "mindmap": mindmap,
             "mindmap_language": mindmap_language,
+            "concept_graph": concept_graph,
+            "concept_graph_language": concept_graph_language,
             "chapters": chapters,
             "transcript": transcript,
             "visual_scenes": visual_scenes,
@@ -729,8 +772,9 @@ async def get_project_details(project_id: str):
             "sentiment_and_tone": sentiment_and_tone,
             "created_at": proj["created_at"],
             # Auto-preparation state (quiz/flashcards/exam note/exam
-            # questions/mind-map): ready content is already in the fields
-            # above / their endpoints; this only says what is still
+            # questions/mind-map/concept graph): ready content is already
+            # in the fields above / their endpoints; this only says what
+            # is still
             # being prepared in the background.
             "preparation": get_preparation_status(project_id),
         }
@@ -785,7 +829,13 @@ async def delete_project(project_id: str):
     # uploads directory: YouTube projects store a URL as file_path, and the
     # seeded demo project points at backend/samples/, neither of which may
     # be deleted here.
-    if file_path:
+    if file_path and is_chunked_file_path(file_path):
+        # Chunked media: remove the stored chunks with the project.
+        try:
+            delete_upload_session(upload_id_from_file_path(file_path))
+        except Exception:
+            logger.warning(f"[VYORA AI] Could not delete chunks for project {project_id}")
+    elif file_path:
         try:
             path = Path(file_path)
             upload_root = UPLOAD_DIR.resolve()
@@ -1038,6 +1088,48 @@ async def upload_media(file: UploadFile = File(...)):
         file_size_bytes=file_size,
     )
 
+# ----------------- Chunked Upload (unlimited-length media, step 3) -----------------
+# Large files arrive as <=4MiB raw chunks across many requests (Vercel's
+# ~4.5MB function body limit), so there is no total-size rejection. The
+# single-shot /api/upload above stays for small files; the frontend picks
+# this path above one chunk. See chunked_upload_service for storage.
+@app.post("/api/upload/chunked/init")
+async def chunked_upload_init(req: ChunkedUploadInitRequest):
+    return init_upload_session(
+        filename=req.filename,
+        total_size=req.total_size,
+        fingerprint=req.fingerprint,
+    )
+
+@app.get("/api/upload/chunked/{upload_id}")
+async def chunked_upload_status(upload_id: str):
+    session = get_upload_session(upload_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Upload session not found.")
+    return session
+
+@app.api_route(
+    "/api/upload/chunked/{upload_id}/chunks/{chunk_index}",
+    methods=["PUT", "POST"],
+)
+async def chunked_upload_chunk(upload_id: str, chunk_index: int, request: Request):
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            if int(content_length) > CHUNK_SIZE_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Chunk exceeds the {CHUNK_SIZE_BYTES // (1024 * 1024)}MB per-chunk limit.",
+                )
+        except ValueError:
+            pass
+    data = await request.body()
+    return store_chunk(upload_id, chunk_index, data)
+
+@app.post("/api/upload/chunked/{upload_id}/complete", response_model=MediaMetadata)
+async def chunked_upload_complete(upload_id: str):
+    return complete_upload_session(upload_id)
+
 @app.post("/api/ingest/url")
 async def ingest_media_url_endpoint(req: IngestUrlRequest):
     """Securely validate and ingest remote video links (YouTube or direct streams) with SSRF defense."""
@@ -1086,13 +1178,18 @@ async def start_processing(
     job_id = str(uuid.uuid4())[:10]
     correlation_id = str(uuid.uuid4())[:8]
 
+    # Chunked media (step 3) runs the stepped, resumable pipeline; every
+    # other project keeps the original single-invocation pipeline.
+    step_state = initial_step_state(file_id, summary_language)
+
     # Record job in database and update project status
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("""
-        INSERT INTO processing_jobs (job_id, project_id, stage, progress_percent, message, correlation_id)
-        VALUES (%s, %s, %s, %s, %s, %s)
-        """, (job_id, file_id, "QUEUED", 5.0, "Job queued in VYORA background queue...", correlation_id))
+        INSERT INTO processing_jobs (job_id, project_id, stage, progress_percent, message, correlation_id, step_state)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        """, (job_id, file_id, "QUEUED", 5.0, "Job queued in VYORA background queue...", correlation_id,
+              json.dumps(step_state) if step_state is not None else None))
         cursor.execute("UPDATE projects SET status = 'PROCESSING' WHERE id = %s", (file_id,))
         conn.commit()
 
@@ -1118,6 +1215,12 @@ async def start_processing(
         file_id=file_id,
     )
 
+    if step_state is not None:
+        # Stepped driver for this invocation; job-status polling resumes
+        # any remaining steps in later invocations.
+        background_tasks.add_task(run_stepped_job_loop, job_id=job_id, api_key=key)
+        return {"job_id": job_id, "project_id": file_id, "stage": "QUEUED", "correlation_id": correlation_id, "summary_language": summary_language}
+
     # Dispatch background worker
     media_path = None
     try:
@@ -1137,9 +1240,42 @@ async def start_processing(
 
     return {"job_id": job_id, "project_id": file_id, "stage": "QUEUED", "correlation_id": correlation_id, "summary_language": summary_language}
 
+@app.post("/api/jobs/{job_id}/advance")
+async def advance_job(
+    job_id: str,
+    x_gemini_api_key: Optional[str] = Header(None),
+):
+    """Advance a stepped (chunked-media) job by one bounded step.
+
+    Explicit counterpart of the poll-driven advance in GET /api/jobs/{id};
+    a no-op returning current status for normal/terminal/leased jobs.
+    """
+    result = await advance_stepped_job(job_id, api_key=x_gemini_api_key or get_api_key())
+    if result is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    result.pop("_advanced", None)
+    result.pop("_phase", None)
+    return result
+
 @app.get("/api/jobs/{job_id}")
-async def get_job_status(job_id: str):
+async def get_job_status(
+    job_id: str,
+    x_gemini_api_key: Optional[str] = Header(None),
+):
     import time
+    # Stepped (chunked-media) jobs resume across invocations: polling
+    # advances one bounded step when no other invocation holds the lease,
+    # and simply reports status while a step is running elsewhere. They
+    # are never failed as "abandoned" the way single-invocation jobs are.
+    if is_stepped_job(job_id):
+        result = await advance_stepped_job(
+            job_id, api_key=x_gemini_api_key or get_api_key()
+        )
+        if result is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        result.pop("_advanced", None)
+        result.pop("_phase", None)
+        return result
     if job_id in ACTIVE_JOBS:
         job = ACTIVE_JOBS[job_id]
         # Inactivity timeout guard (15 minutes for long multimodal video inference)
@@ -1175,6 +1311,11 @@ async def get_job_status(job_id: str):
         if not row:
             raise HTTPException(status_code=404, detail="Job not found")
         job_data = dict(row)
+        job_data.pop("step_state", None)
+        job_data.pop("step_lease_until", None)
+        for _key in ("created_at", "updated_at"):
+            if job_data.get(_key) is not None and not isinstance(job_data[_key], str):
+                job_data[_key] = job_data[_key].isoformat()
         # If job is in DB as in-flight but not in ACTIVE_JOBS, it was abandoned on server restart
         if job_data.get("stage") not in ("COMPLETED", "FAILED"):
             cursor.execute("""
@@ -1613,6 +1754,129 @@ async def get_or_generate_mindmap(
     mark_feature_ready(project_id, "mindmap")
     return {"mindmap": tree.model_dump(), "mindmap_language": language}
 
+@app.post("/api/projects/{project_id}/concept-graph")
+async def get_or_generate_concept_graph(
+    project_id: str,
+    req: ConceptGraphRequest = ConceptGraphRequest(),
+    x_gemini_api_key: Optional[str] = Header(None),
+):
+    """Generate (once per language) an interactive concept graph from the
+    STORED analysis — lecture title, executive summary, key takeaways,
+    chapters, transcript (step 4, E-Cell EDT-013).
+
+    ONE lightweight Gemini call only; the extraction pipeline is NOT
+    re-run. Concepts carry explanations, importance, chapter/timestamp,
+    and typed directed relations (parent_of / prerequisite_of / part_of /
+    leads_to / example_of / related_to). Normally this is already
+    auto-prepared in the background (preparation_service), so the stored
+    graph is returned without calling Gemini; a different language — or
+    ``force: true`` from the Regenerate button — re-generates (one call)
+    and overwrites the stored graph. A failed Gemini call returns a
+    clean 502 and stores nothing (a previously stored graph is kept).
+    """
+    # Resolve the effective language first (400 on unknown values).
+    if req.summary_language is not None:
+        try:
+            language = normalize_summary_language(req.summary_language)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    else:
+        language = None  # resolved from the stored record below
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM projects WHERE id = %s", (project_id,))
+        proj = cursor.fetchone()
+        if not proj:
+            raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found.")
+        cursor.execute("SELECT * FROM summaries WHERE project_id = %s", (project_id,))
+        summary_row = cursor.fetchone()
+        if not summary_row or not summary_row.get("executive_summary"):
+            raise HTTPException(status_code=404, detail=f"No extracted analysis found for project '{project_id}'.")
+
+        if language is None:
+            stored_lang = summary_row.get("summary_language") if "summary_language" in summary_row.keys() else None
+            try:
+                language = normalize_summary_language(stored_lang)
+            except ValueError:
+                language = DEFAULT_SUMMARY_LANGUAGE
+
+        # Re-use the stored graph when it already matches the language
+        # (unless the Regenerate button forced a fresh one).
+        stored_graph = None
+        stored_graph_lang = summary_row.get("concept_graph_language") if "concept_graph_language" in summary_row.keys() else None
+        if not req.force and stored_graph_lang == language and summary_row.get("concept_graph"):
+            try:
+                parsed_graph = ConceptGraph(**json.loads(summary_row["concept_graph"]))
+                # A stored graph with no concepts is unusable — regenerate.
+                stored_graph = parsed_graph.model_dump() if parsed_graph.concepts else None
+            except Exception:
+                stored_graph = None
+        if stored_graph is not None:
+            return {"concept_graph": stored_graph, "concept_graph_language": language}
+
+        title = proj["title"] or ""
+        executive_summary = summary_row["executive_summary"] or ""
+        key_takeaways = json.loads(summary_row["key_takeaways"]) if summary_row.get("key_takeaways") else []
+        cursor.execute("SELECT * FROM chapters WHERE project_id = %s ORDER BY start_time ASC", (project_id,))
+        chapters = [
+            {"title": c["title"], "summary": c["summary"] or "", "start_time": c["start_time"]}
+            for c in cursor.fetchall()
+        ]
+        cursor.execute("SELECT * FROM transcript_segments WHERE project_id = %s ORDER BY start_time ASC", (project_id,))
+        transcript = [{"text": t["text"]} for t in cursor.fetchall()]
+
+    key = x_gemini_api_key or get_api_key()
+    generation_started = time.monotonic()
+    try:
+        graph = await generate_concept_graph(
+            title=title,
+            executive_summary=executive_summary,
+            key_takeaways=key_takeaways,
+            chapters=chapters,
+            transcript=transcript,
+            language=language,
+            api_key=key,
+        )
+    except HTTPException as e:
+        # Clean, user-readable error (never a raw 500); nothing is stored.
+        if e.status_code in (400, 401, 403, 404, 429):
+            raise
+        raise HTTPException(
+            status_code=502,
+            detail=f"Concept graph generation failed: {e.detail} Please try again in a moment.",
+        )
+    except Exception as e:
+        logger.warning(f"[VYORA AI] Concept graph generation failed for project {project_id}: {sanitize_error_message(e)}")
+        raise HTTPException(
+            status_code=502,
+            detail="Concept graph generation failed — the AI service is unavailable. Please try again in a moment.",
+        )
+    generation_ms = int((time.monotonic() - generation_started) * 1000)
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+        UPDATE summaries
+        SET concept_graph = %s,
+            concept_graph_language = %s
+        WHERE project_id = %s
+        """, (
+            json.dumps(graph.model_dump()),
+            language,
+            project_id,
+        ))
+        conn.commit()
+
+    mark_feature_ready(project_id, "concept_graph")
+    return {
+        "concept_graph": graph.model_dump(),
+        "concept_graph_language": language,
+        # How long the single Gemini call took (absent on stored reuse);
+        # preparation normally finishes this well inside ~3 minutes.
+        "generation_ms": generation_ms,
+    }
+
 @app.post("/api/projects/{project_id}/doubt")
 async def explain_project_doubt(
     project_id: str,
@@ -1911,6 +2175,33 @@ async def delete_project_flashcard(project_id: str, card_id: str):
 @app.api_route("/api/stream/{file_id}", methods=["GET", "HEAD"])
 @app.api_route("/api/media/stream/{file_id}", methods=["GET", "HEAD"])
 async def stream_media(file_id: str, request: Request):
+    # Chunked media (step 3): stream straight from chunk storage with
+    # Range support; the whole file is never assembled on disk.
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT file_path FROM projects WHERE id = %s", (file_id,))
+        proj_row = cursor.fetchone()
+    if proj_row and is_chunked_file_path(proj_row["file_path"]):
+        range_header = request.headers.get("range")
+        stream_generator, start, end, file_size, content_type = chunked_range_stream(
+            upload_id_from_file_path(proj_row["file_path"]), range_header
+        )
+        headers = {
+            "Content-Range": f"bytes {start}-{end}/{file_size}",
+            "Accept-Ranges": "bytes",
+            "Content-Length": str((end - start) + 1),
+            "Content-Type": content_type,
+        }
+        if request.method == "HEAD":
+            return Response(status_code=status.HTTP_200_OK, headers=headers, media_type=content_type)
+        status_code = status.HTTP_206_PARTIAL_CONTENT if range_header else status.HTTP_200_OK
+        return StreamingResponse(
+            stream_generator,
+            status_code=status_code,
+            headers=headers,
+            media_type=content_type,
+        )
+
     try:
         media_path = get_media_path(file_id)
     except HTTPException as e:

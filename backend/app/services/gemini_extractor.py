@@ -42,14 +42,38 @@ from app.models.schemas import (
     MindMap,
     MindMapGenerationResult,
     prune_mindmap,
+    ConceptGraph,
+    sanitize_concept_graph,
     DEFAULT_SUMMARY_LANGUAGE,
     SUMMARY_LANGUAGE_DESCRIPTIONS,
     normalize_summary_language,
 )
-from app.services.media_service import get_media_path, get_media_mime_type, format_seconds
+from app.services.media_service import (
+    get_media_path,
+    get_media_mime_type,
+    format_seconds,
+    SUPPORTED_MEDIA_EXTENSIONS,
+)
 
 # Map to store active file_refs for Q&A: file_id -> gemini_file_uri / name
 FILE_REF_REGISTRY: Dict[str, str] = {}
+
+
+class ExtractionStepPending(Exception):
+    """A bounded extraction step finished; more work remains (step 3).
+
+    Raised only when the caller opts into stepped processing
+    (``stage_budget`` / ``wait_for_active=False`` / chunked media). The
+    pipeline persists checkpoints and resumes in a later invocation.
+    ``reason`` is one of: ``stage_budget`` (a stage checkpoint was saved,
+    run the next stage later), ``processing`` (Gemini is still processing
+    the uploaded file), ``missing_file`` (no usable Gemini file reference
+    for chunked media; the bytes must be forwarded again).
+    """
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
 
 EXTRACTION_SYSTEM_PROMPT = """You are an expert Multimodal Video & Media Knowledge Extractor for VYORA AI.
 Your goal is to deeply inspect and extract validated, high-fidelity knowledge from the provided media file.
@@ -1179,6 +1203,162 @@ async def generate_mindmap(
     return tree
 
 
+async def generate_concept_graph(
+    title: str,
+    executive_summary: str,
+    key_takeaways: Any,
+    chapters: Any,
+    transcript: Any,
+    language: str,
+    api_key: Optional[str] = None,
+) -> ConceptGraph:
+    """Extract an interactive concept graph from the STORED analysis.
+
+    ONE lightweight Gemini text call only — the extraction pipeline is NOT
+    re-run. Used by POST /api/projects/{id}/concept-graph (step 4,
+    E-Cell EDT-013) and by auto-preparation. Concepts come with a simple
+    explanation, an importance level, the chapter/timestamp they are
+    discussed at, and typed directed relations between them
+    (parent_of / prerequisite_of / part_of / leads_to / example_of /
+    related_to — see schemas.ConceptGraph for direction semantics).
+    The raw reply is run through ``sanitize_concept_graph`` so what is
+    stored is always a valid, bounded graph.
+
+    Raises HTTPException (400 bad language / 401 no key / 502 unusable
+    graph) on failure; the caller stores nothing on failure.
+    """
+    started = time.monotonic()
+    try:
+        lang = normalize_summary_language(language)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    resolved_key = get_api_key(api_key)
+    if not resolved_key or not resolved_key.strip():
+        raise HTTPException(
+            status_code=401,
+            detail="Google Gemini API Key is required. Please set GEMINI_API_KEY in environment or configure it in Settings."
+        )
+
+    lang_desc = SUMMARY_LANGUAGE_DESCRIPTIONS.get(lang, lang)
+
+    def _get(item: Any, key: str, default: str = "") -> str:
+        if isinstance(item, dict):
+            return str(item.get(key) or default)
+        return str(getattr(item, key, default) or default)
+
+    def _get_num(item: Any, key: str) -> Optional[float]:
+        raw = item.get(key) if isinstance(item, dict) else getattr(item, key, None)
+        try:
+            return float(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    takeaway_lines = []
+    for t in (key_takeaways or []):
+        text = _get(t, "text") if isinstance(t, dict) or hasattr(t, "text") else str(t)
+        if not text.strip():
+            continue
+        ts = _get_num(t, "timestamp_seconds")
+        ts_label = f" (at {ts:.0f}s)" if ts is not None else ""
+        takeaway_lines.append(f"- {text}{ts_label}")
+
+    chapter_lines = []
+    for c in (chapters or []):
+        start = _get_num(c, "start_time")
+        start_label = f" (starts at {start:.0f}s)" if start is not None else ""
+        chapter_lines.append(f"- {_get(c, 'title')}{start_label}: {_get(c, 'summary')}")
+
+    transcript_text = " ".join(_get(t, "text") for t in (transcript or []))
+
+    # Keep the source compact so the single call stays fast and cheap
+    # (same ~12k budget as exam note / mind-map; the graph is normally
+    # ready well inside the ~3-minute preparation window).
+    source_parts = [
+        f"LECTURE TITLE:\n{title or ''}",
+        f"EXECUTIVE SUMMARY:\n{executive_summary or ''}",
+        "KEY TAKEAWAYS:\n" + ("\n".join(takeaway_lines) if takeaway_lines else "- (none)"),
+        "CHAPTERS:\n" + ("\n".join(chapter_lines) if chapter_lines else "- (none)"),
+        f"TRANSCRIPT (excerpt):\n{transcript_text[:6000]}",
+    ]
+    source_text = "\n\n".join(source_parts)[:12000]
+
+    model, _selection_mode, _ = get_active_model_selection(api_key=resolved_key, allow_network=False)
+    client = genai.Client(
+        api_key=resolved_key,
+        http_options=types.HttpOptions(timeout=60000),
+    )
+
+    safe_schema = sanitize_schema_for_gemini_api(ConceptGraph)
+    is_compat, compat_msg = validate_schema_compatibility(safe_schema)
+    if not is_compat:
+        raise HTTPException(status_code=500, detail=f"Schema validation error for concept graph: {compat_msg}")
+
+    prompt = (
+        f"Build an interactive concept graph in {lang_desc} from the lecture material below. "
+        "Extract the key concepts a student must understand, and the relations BETWEEN them — "
+        "this is a graph, not a tree: a concept may have several parents, prerequisites and outcomes.\n"
+        "Concepts ('concepts', 12-18 of them):\n"
+        "- 'id': a short unique slug in lowercase snake_case (e.g. 'binary_search'). "
+        "Relations must reference these exact ids.\n"
+        "- 'label': the concept name, at most 6 words.\n"
+        "- 'explanation': a simple 1-2 line explanation in easy language.\n"
+        "- 'importance': 3 for core concepts, 2 for important ones, 1 for supporting details.\n"
+        "- 'chapter': the chapter title (from below) the concept comes from; empty if unsure.\n"
+        "- 'timestamp_seconds': the second where the concept is discussed "
+        "(use the chapter start / takeaway times given below; null only if you cannot place it).\n"
+        "Relations ('relations', about 15-30): connect concepts with a typed, directed edge. "
+        "'type' must be exactly one of:\n"
+        "- 'parent_of': source is the broader parent topic of target.\n"
+        "- 'prerequisite_of': source must be understood before target.\n"
+        "- 'part_of': source is a component/part of target.\n"
+        "- 'leads_to': source leads to / causes / results in target.\n"
+        "- 'example_of': source is an example of target.\n"
+        "- 'related_to': related, but no stronger type fits (use sparingly).\n"
+        "Prefer the specific types over 'related_to'. Every concept should take part in at "
+        "least one relation, and the graph should hang together as one connected whole. "
+        "'label' is an optional edge label of at most 4 words (empty is fine). "
+        "Do not invent concepts or relations that the material does not support. "
+        f"Set 'title' to the lecture title.\n\n"
+        f"{source_text}"
+    )
+
+    gen_config = types.GenerateContentConfig(
+        system_instruction=(
+            "You are an expert tutor for VYORA AI. "
+            "Turn lecture material into a concept graph: key concepts plus the typed relations between them, "
+            "so a student can see how the ideas connect. "
+            "Respond ONLY with valid JSON matching the schema."
+        ),
+        response_mime_type="application/json",
+        response_schema=safe_schema,
+        temperature=0.2,
+        max_output_tokens=4096,
+        safety_settings=STANDARD_SAFETY_SETTINGS,
+    )
+    parsed = await _generate_structured_resilient(
+        client, model, prompt, gen_config,
+        schema_model=ConceptGraph,
+        stage_name="CONCEPT_GRAPH", action="Concept graph generation",
+        api_key=resolved_key,
+    )
+    if not isinstance(parsed, ConceptGraph):
+        parsed = ConceptGraph(**parsed)
+    graph = sanitize_concept_graph(parsed)
+    if not graph.title:
+        graph.title = str(title or "").strip()[:120]
+    if len(graph.concepts) < 3 or len(graph.relations) < 2:
+        raise HTTPException(
+            status_code=502,
+            detail="Gemini returned an unusable concept graph. Please try generating it again.",
+        )
+    logger.info(
+        "[VYORA AI] Concept graph generated: %d concepts, %d relations in %.1fs",
+        len(graph.concepts), len(graph.relations), time.monotonic() - started,
+    )
+    return graph
+
+
 async def explain_doubt(
     text: str,
     context: str = "",
@@ -1266,7 +1446,17 @@ async def extract_media_knowledge(
     job_id: Optional[str] = None,
     correlation_id: Optional[str] = None,
     summary_language: str = DEFAULT_SUMMARY_LANGUAGE,
+    checkpoints: Optional[Dict[str, Any]] = None,
+    on_checkpoint: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    stage_budget: Optional[int] = None,
+    wait_for_active: bool = True,
 ) -> MediaAnalysisResult:
+    # Stepped processing (step 3, chunked media): `checkpoints` carries
+    # already-finished stage results ({overview|chapters|scenes: dict}) so
+    # they are not regenerated; `on_checkpoint` persists each new stage
+    # result; `stage_budget` bounds how many NEW stages this invocation
+    # runs before raising ExtractionStepPending. All default to the
+    # original single-invocation behaviour for existing callers.
     try:
         summary_language = normalize_summary_language(summary_language)
     except ValueError as e:
@@ -1293,23 +1483,34 @@ async def extract_media_knowledge(
     media_display_name = "media_file.mp4"
     is_video = True
     media_path = None
+    project_file_path = None
     try:
         from app.database import get_db
         with get_db() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT source_url, filename, media_type FROM projects WHERE id = %s", (file_id,))
+            cursor.execute("SELECT source_url, filename, media_type, file_path FROM projects WHERE id = %s", (file_id,))
             prow = cursor.fetchone()
             if prow:
                 source_url = prow["source_url"]
                 if prow["filename"]:
                     media_display_name = prow["filename"]
                 is_video = prow["media_type"] == "video"
+                project_file_path = prow["file_path"]
     except Exception as e:
         logger.debug(f"[VYORA AI] Project lookup info: {e}")
 
     is_youtube = bool(source_url and ("youtube.com" in source_url or "youtu.be" in source_url))
+    # Chunked media (step 3) has no local file: its bytes live in chunk
+    # storage and reach Gemini via the stepped resumable forwarding in
+    # pipeline_service, which persists projects.gemini_file_name. Here we
+    # only reuse that reference.
+    is_chunked = bool(project_file_path and project_file_path.startswith("chunked://"))
 
-    if not is_youtube:
+    if is_chunked and not is_youtube:
+        suffix = Path(media_display_name).suffix.lower()
+        mime_type = SUPPORTED_MEDIA_EXTENSIONS.get(suffix, "application/octet-stream")
+        is_video = mime_type.startswith("video/")
+    elif not is_youtube:
         try:
             media_path = get_media_path(file_id)
         except Exception as e:
@@ -1379,6 +1580,11 @@ async def extract_media_knowledge(
                 logger.info(f"Cached Gemini file reference {existing_ref} expired or unreachable: {e}")
                 uploaded_file = None
 
+        if not uploaded_file and media_path is None:
+            # Chunked media without a usable Gemini reference: the stepped
+            # pipeline must (re-)forward the chunks first.
+            raise ExtractionStepPending("missing_file")
+
         if not uploaded_file:
             # Note: google-genai SDK requires passing mime_type via types.UploadFileConfig
             if on_stage:
@@ -1430,6 +1636,13 @@ async def extract_media_knowledge(
 
         # For video/large files, poll file state until ACTIVE asynchronously
         if is_video or (hasattr(uploaded_file, "state") and uploaded_file.state):
+            if not wait_for_active and uploaded_file and uploaded_file.state and (
+                uploaded_file.state == types.FileState.PROCESSING
+                or str(uploaded_file.state).endswith("PROCESSING")
+            ):
+                # Stepped mode: don't hold this invocation open polling;
+                # the pipeline's wait phase checks again next step.
+                raise ExtractionStepPending("processing")
             max_wait = 360  # up to 6 minutes
             start_wait = time.time()
             if on_stage:
@@ -1870,6 +2083,35 @@ async def extract_media_knowledge(
 
                 raise map_gemini_error(e, action="Extraction", model_name=active_model, is_youtube=is_youtube)
 
+    # Checkpointed stage runner (step 3): reuse a persisted stage result
+    # instead of regenerating it, persist each new result, and stop after
+    # `stage_budget` new stages so one invocation stays bounded. With no
+    # checkpoints/budget this is exactly the original behaviour.
+    _stages_run = 0
+
+    async def _checkpointed_stage(key: str, schema_model: Any, **stage_kwargs) -> Any:
+        nonlocal _stages_run
+        if checkpoints and checkpoints.get(key):
+            return schema_model(**checkpoints[key])
+        if stage_budget is not None and _stages_run >= stage_budget:
+            raise ExtractionStepPending("stage_budget")
+        result = await _run_stage_with_recovery(schema_model=schema_model, **stage_kwargs)
+        _stages_run += 1
+        if on_checkpoint is not None:
+            on_checkpoint(key, result.model_dump(mode="json"))
+        if stage_budget is not None and _stages_run >= stage_budget:
+            # More stages may remain; the caller decides by re-invoking —
+            # if this was the last stage, the next call reuses every
+            # checkpoint and completes without new Gemini calls. Only
+            # signal pending when a later stage is actually missing.
+            remaining = [k for k in ("overview", "chapters", "scenes")
+                         if k != key and not (checkpoints or {}).get(k)]
+            # Stages run in order, so anything after `key` is still ahead.
+            order = ("overview", "chapters", "scenes")
+            if any(order.index(k) > order.index(key) for k in remaining):
+                raise ExtractionStepPending("stage_budget")
+        return result
+
     # -------------------------------------------------------------
     # STAGE A: Core Overview & Executive Summary & Action Items
     # -------------------------------------------------------------
@@ -1901,11 +2143,11 @@ async def extract_media_knowledge(
         f"'key_takeaways_localized' (the key takeaways in {lang_desc}), "
         "and 'simple_summary' (the lecture explained in very simple words for a beginner)."
     )
-    overview_res: MediaOverviewExtraction = await _run_stage_with_recovery(
+    overview_res: MediaOverviewExtraction = await _checkpointed_stage(
+        "overview", MediaOverviewExtraction,
         stage_name="ANALYZING_VIDEO",
         system_instruction=overview_sys_instruction,
         prompt_text=overview_prompt,
-        schema_model=MediaOverviewExtraction,
         progress_start=68.0,
         progress_end=76.0,
         progress_label="Analyzing video overview & executive summary",
@@ -1926,11 +2168,11 @@ async def extract_media_knowledge(
         "Keep each chapter summary to one short sentence and give only 1-2 key moments per chapter.\n"
         "Ensure all start_time and end_time values are strictly non-negative numbers and formatted correctly as MM:SS."
     )
-    chapters_res: MediaChaptersExtraction = await _run_stage_with_recovery(
+    chapters_res: MediaChaptersExtraction = await _checkpointed_stage(
+        "chapters", MediaChaptersExtraction,
         stage_name="GENERATING_CHAPTERS",
         system_instruction=chapters_sys_instruction,
         prompt_text=chapters_prompt,
-        schema_model=MediaChaptersExtraction,
         progress_start=76.0,
         progress_end=84.0,
         progress_label="Synthesizing chronological chapters & key moments",
@@ -1954,11 +2196,11 @@ async def extract_media_knowledge(
         "2. 'visual_scenes': chronological visual scene descriptions with OCR text visible on screen.\n"
         "3. 'entities': key technologies, concepts, and people mentioned."
     )
-    scenes_res: MediaTranscriptAndScenesExtraction = await _run_stage_with_recovery(
+    scenes_res: MediaTranscriptAndScenesExtraction = await _checkpointed_stage(
+        "scenes", MediaTranscriptAndScenesExtraction,
         stage_name="SYNTHESIZING_INTELLIGENCE",
         system_instruction=scenes_sys_instruction,
         prompt_text=scenes_prompt,
-        schema_model=MediaTranscriptAndScenesExtraction,
         progress_start=84.0,
         progress_end=92.0,
         progress_label="Extracting spoken dialogue, visual scenes & entities",

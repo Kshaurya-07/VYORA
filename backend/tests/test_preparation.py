@@ -2,7 +2,8 @@
 and stored, so no Generate click is ever needed.
 
 Covers: POST /prepare generating + storing quiz, flashcards (one per key
-takeaway), exam note, exam questions and mind-map; readiness reported by
+takeaway), exam note, exam questions, mind-map and concept graph (step 4);
+readiness reported by
 GET /preparation and inside project details; stored content served by the
 existing endpoints without any generate call; idempotence (second prepare
 generates nothing); a failing feature is recorded as failed/retryable
@@ -17,7 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.models.schemas import ExamNote, ExamQuestion, MindMapGenerationResult
+from app.models.schemas import ConceptGraph, ExamNote, ExamQuestion, MindMapGenerationResult
 from app.services import preparation_service as prep
 
 client = TestClient(app)
@@ -49,7 +50,8 @@ def _seed_project(project_id: str):
                 summary_language = 'English',
                 exam_note = NULL, exam_note_language = NULL,
                 exam_questions = NULL, exam_questions_language = NULL,
-                mindmap = NULL, mindmap_language = NULL
+                mindmap = NULL, mindmap_language = NULL,
+                concept_graph = NULL, concept_graph_language = NULL
         """, (project_id, json.dumps(TAKEAWAYS)))
         cursor.execute("DELETE FROM quizzes WHERE project_id = %s", (project_id,))
         cursor.execute("DELETE FROM flashcards WHERE project_id = %s", (project_id,))
@@ -113,6 +115,24 @@ def _mock_generators(project_id: str, fail_mindmap: bool = False):
                            "children": []}],
             ),
         ),
+        "concept_graph": AsyncMock(return_value=ConceptGraph(
+            title="Searching",
+            concepts=[
+                {"id": "searching", "label": "Searching", "importance": 3,
+                 "explanation": "Finding an item.", "timestamp_seconds": 0.0},
+                {"id": "binary_search", "label": "Binary Search", "importance": 3,
+                 "explanation": "Halve the range each step.",
+                 "timestamp_seconds": 10.0},
+                {"id": "big_o", "label": "Big-O", "importance": 2,
+                 "explanation": "Growth rate.", "timestamp_seconds": 40.0},
+            ],
+            relations=[
+                {"source": "searching", "target": "binary_search",
+                 "type": "parent_of"},
+                {"source": "binary_search", "target": "big_o",
+                 "type": "leads_to"},
+            ],
+        )),
     }
     patches = [
         patch.object(prep, "generate_quiz", mocks["quiz"]),
@@ -120,6 +140,7 @@ def _mock_generators(project_id: str, fail_mindmap: bool = False):
         patch.object(prep, "generate_exam_note", mocks["exam_note"]),
         patch.object(prep, "generate_exam_questions", mocks["exam_questions"]),
         patch.object(prep, "generate_mindmap", mocks["mindmap"]),
+        patch.object(prep, "generate_concept_graph", mocks["concept_graph"]),
     ]
     return mocks, patches
 
@@ -144,7 +165,7 @@ def test_prepare_generates_and_stores_everything():
     assert response.status_code == 200
     status = response.json()
     assert status["all_ready"] is True, status
-    assert status["ready_count"] == status["total"] == 5
+    assert status["ready_count"] == status["total"] == 6
     assert mocks["flashcard"].call_count == len(TAKEAWAYS)
 
     # Stored content is served with NO generate call.
@@ -160,7 +181,15 @@ def test_prepare_generates_and_stores_everything():
     assert details["exam_note"]["must_remember"] == ["Halve the range"]
     assert details["exam_questions"][0]["question"] == "Explain binary search."
     assert details["mindmap"]["root"] == "Searching"
+    assert details["concept_graph"]["title"] == "Searching"
+    assert details["concept_graph"]["relations"][0]["type"] == "parent_of"
     assert details["preparation"]["all_ready"] is True
+
+    # The stored concept graph is served with NO generate call.
+    graph = client.post(f"/api/projects/{project_id}/concept-graph", json={})
+    assert graph.status_code == 200
+    assert graph.json()["concept_graph"]["title"] == "Searching"
+    assert mocks["concept_graph"].call_count == 1
 
 
 def test_prepare_is_idempotent_and_deleted_cards_stay_deleted():

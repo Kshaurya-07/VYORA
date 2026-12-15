@@ -1,15 +1,17 @@
 """Auto-preparation of every generate-gated feature (step 2, 2026-12-15).
 
 After core analysis completes — and again whenever a completed project is
-opened — VYORA pre-generates quiz, flashcards, exam note, exam questions
-and mind-map in the background and stores the results, so clicking a
+opened — VYORA pre-generates quiz, flashcards, exam note, exam questions,
+mind-map and the interactive concept graph (step 4) in the background and
+stores the results, so clicking a
 feature tab shows ready content immediately. There is no "Generate"
 click step any more; "Preparing" is shown only while generation is
 genuinely still running.
 
 Design (Vercel serverless friendly):
 - Stored content is the source of truth for readiness (quizzes table,
-  summaries.exam_note/exam_questions/mindmap columns, flashcards rows).
+  summaries.exam_note/exam_questions/mindmap/concept_graph columns,
+  flashcards rows).
   Summaries, key takeaways, the revision checklist (built from the key
   takeaways) and the audio summary (browser TTS over the summary text)
   already exist from core analysis, so they need no preparation.
@@ -38,6 +40,7 @@ from app.models.schemas import (
 )
 from app.services.flashcard_service import build_flashcard, save_flashcard
 from app.services.gemini_extractor import (
+    generate_concept_graph,
     generate_exam_note,
     generate_exam_questions,
     generate_mindmap,
@@ -47,7 +50,8 @@ from app.services.quiz_service import generate_quiz
 
 logger = logging.getLogger("vyora.preparation")
 
-FEATURES = ("quiz", "flashcards", "exam_note", "exam_questions", "mindmap")
+FEATURES = ("quiz", "flashcards", "exam_note", "exam_questions", "mindmap",
+            "concept_graph")
 
 # A "running" claim older than this belongs to a dead invocation.
 STALE_RUNNING_SECONDS = 120
@@ -147,7 +151,7 @@ def _feature_ready(feature: str, ctx: Dict[str, Any]) -> bool:
             return True
         # Nothing to make cards from — trivially ready.
         return len(ctx["key_takeaways"]) == 0
-    if feature in ("exam_note", "exam_questions", "mindmap"):
+    if feature in ("exam_note", "exam_questions", "mindmap", "concept_graph"):
         return _stored_matches_language(summary, feature, language)
     return False
 
@@ -383,12 +387,35 @@ async def _prepare_mindmap(project_id: str, ctx: Dict[str, Any],
         conn.commit()
 
 
+async def _prepare_concept_graph(project_id: str, ctx: Dict[str, Any],
+                                 api_key: Optional[str]) -> None:
+    inputs = _summary_inputs(ctx)
+    graph = await generate_concept_graph(
+        title=ctx["project"].get("title") or "",
+        executive_summary=inputs["executive_summary"],
+        key_takeaways=inputs["key_takeaways"],
+        chapters=inputs["chapters"],
+        transcript=inputs["transcript"],
+        language=inputs["language"],
+        api_key=api_key,
+    )
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "UPDATE summaries SET concept_graph = %s, concept_graph_language = %s "
+            "WHERE project_id = %s",
+            (json.dumps(graph.model_dump()), inputs["language"], project_id),
+        )
+        conn.commit()
+
+
 _PREPARERS = {
     "quiz": _prepare_quiz,
     "flashcards": _prepare_flashcards,
     "exam_note": _prepare_exam_note,
     "exam_questions": _prepare_exam_questions,
     "mindmap": _prepare_mindmap,
+    "concept_graph": _prepare_concept_graph,
 }
 
 

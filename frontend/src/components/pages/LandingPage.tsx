@@ -112,7 +112,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       title: 'Ingest',
       shape: 'knot' as const,
       subtitle: 'Universal media streaming',
-      desc: 'Upload files up to 500 MB (MP4, WebM, MOV) or supply a public URL. Streams direct to disk with zero memory spikes.',
+      desc: 'Upload files of any size (MP4, WebM, MOV) or supply a public URL. Large files upload in resumable chunks with zero memory spikes.',
     },
     {
       step: '02',
@@ -296,7 +296,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="text-neutral-400">LIMIT:</span>
-                <span className="text-neutral-950 font-semibold">500 MB STREAMING</span>
+                <span className="text-neutral-950 font-semibold">ANY-SIZE CHUNKED UPLOAD</span>
               </div>
             </div>
           </div>

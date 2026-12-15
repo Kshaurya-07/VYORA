@@ -12,6 +12,7 @@ import {
   DoubtResponse,
   Flashcard,
   MindMap,
+  ConceptGraph,
   PreparationStatus,
 } from './types';
 import { KnowledgeGraphNode, KnowledgeGraphLink } from '../components/3d/KnowledgeMap3D';
@@ -375,7 +376,20 @@ export async function deleteProject(id: string): Promise<void> {
   if (!res.ok) throw new Error('Failed to delete project');
 }
 
-export async function uploadMedia(file: File): Promise<{ file_id: string; filename: string }> {
+export interface UploadProgress {
+  uploadedBytes: number;
+  totalBytes: number;
+  percent: number;
+}
+
+/** Files larger than one chunk use the resumable chunked upload. */
+export const UPLOAD_CHUNK_SIZE_BYTES = 4 * 1024 * 1024;
+const UPLOAD_PARALLEL_CHUNKS = 3;
+const UPLOAD_CHUNK_ATTEMPTS = 3;
+
+async function uploadMediaSingleShot(
+  file: File
+): Promise<{ file_id: string; filename: string }> {
   const formData = new FormData();
   formData.append('file', file);
 
@@ -390,6 +404,114 @@ export async function uploadMedia(file: File): Promise<{ file_id: string; filena
   }
 
   return await res.json();
+}
+
+/**
+ * Chunked / resumable upload for large media (any size, no 500MB cap):
+ * the file is split into <=4MB chunks uploaded with limited parallelism,
+ * each retried on failure. Re-selecting the same file after an
+ * interruption resumes from the chunks the server already holds.
+ */
+async function uploadMediaChunked(
+  file: File,
+  onProgress?: (progress: UploadProgress) => void
+): Promise<{ file_id: string; filename: string }> {
+  const fingerprint = `${file.name}:${file.size}:${file.lastModified}`;
+  const initRes = await fetch(`${API_BASE}/upload/chunked/init`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      filename: file.name,
+      total_size: file.size,
+      fingerprint,
+    }),
+  });
+  if (!initRes.ok) {
+    const err = await initRes.json().catch(() => ({ detail: 'Upload failed' }));
+    throw new Error(err.detail || 'Upload failed');
+  }
+  const session = await initRes.json();
+  const uploadId: string = session.upload_id;
+  const chunkSize: number = session.chunk_size || UPLOAD_CHUNK_SIZE_BYTES;
+  const totalChunks: number = session.total_chunks;
+  const received = new Set<number>(session.received_chunks || []);
+
+  let uploadedBytes = 0;
+  for (const index of received) {
+    uploadedBytes += Math.min(chunkSize, file.size - index * chunkSize);
+  }
+  const report = () =>
+    onProgress?.({
+      uploadedBytes,
+      totalBytes: file.size,
+      percent: file.size ? Math.round((uploadedBytes / file.size) * 100) : 100,
+    });
+  report();
+
+  const pending: number[] = [];
+  for (let i = 0; i < totalChunks; i++) {
+    if (!received.has(i)) pending.push(i);
+  }
+
+  const uploadChunk = async (index: number): Promise<void> => {
+    const start = index * chunkSize;
+    const blob = file.slice(start, Math.min(start + chunkSize, file.size));
+    let lastError: Error | null = null;
+    for (let attempt = 1; attempt <= UPLOAD_CHUNK_ATTEMPTS; attempt++) {
+      try {
+        const res = await fetch(
+          `${API_BASE}/upload/chunked/${uploadId}/chunks/${index}`,
+          { method: 'PUT', body: blob }
+        );
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: 'Chunk upload failed' }));
+          throw new Error(err.detail || 'Chunk upload failed');
+        }
+        uploadedBytes += blob.size;
+        report();
+        return;
+      } catch (err: any) {
+        lastError = err;
+        if (attempt < UPLOAD_CHUNK_ATTEMPTS) {
+          await new Promise((r) => setTimeout(r, 1000 * attempt));
+        }
+      }
+    }
+    throw lastError || new Error('Chunk upload failed');
+  };
+
+  // Limited-parallel workers pulling from the pending queue.
+  let cursor = 0;
+  const workers = Array.from(
+    { length: Math.min(UPLOAD_PARALLEL_CHUNKS, pending.length) },
+    async () => {
+      while (cursor < pending.length) {
+        const index = pending[cursor++];
+        await uploadChunk(index);
+      }
+    }
+  );
+  await Promise.all(workers);
+
+  const completeRes = await fetch(`${API_BASE}/upload/chunked/${uploadId}/complete`, {
+    method: 'POST',
+  });
+  if (!completeRes.ok) {
+    const err = await completeRes.json().catch(() => ({ detail: 'Upload failed' }));
+    throw new Error(err.detail || 'Upload failed');
+  }
+  report();
+  return await completeRes.json();
+}
+
+export async function uploadMedia(
+  file: File,
+  onProgress?: (progress: UploadProgress) => void
+): Promise<{ file_id: string; filename: string }> {
+  if (file.size > UPLOAD_CHUNK_SIZE_BYTES) {
+    return uploadMediaChunked(file, onProgress);
+  }
+  return uploadMediaSingleShot(file);
 }
 
 export async function startProcessingJob(
@@ -563,6 +685,39 @@ export async function generateMindMap(
   return await res.json();
 }
 
+/**
+ * Get-or-generate the interactive concept graph. Normally auto-prepared
+ * in the background, so this returns the stored graph; pass force=true
+ * (Regenerate button) to generate a fresh one in the same language.
+ */
+export async function generateConceptGraph(
+  projectId: string,
+  language?: string,
+  force: boolean = false
+): Promise<{ concept_graph: ConceptGraph; concept_graph_language?: string; generation_ms?: number }> {
+  const key = getStoredApiKey();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (key) headers['X-Gemini-Api-Key'] = key;
+
+  const res = await fetch(`${API_BASE}/projects/${projectId}/concept-graph`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      // Global summary-language setting; defaults to it when not passed.
+      summary_language: language || getSummaryLanguage(),
+      force,
+      api_key: key || undefined,
+    }),
+  });
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Concept graph generation failed' }));
+    throw new Error(err.detail || 'Concept graph generation failed');
+  }
+
+  return await res.json();
+}
+
 /** Re-explain one part (chapter, takeaway, or transcript line) in simple words. */
 export async function askDoubt(
   projectId: string,
@@ -601,7 +756,13 @@ export async function askDoubt(
 }
 
 export async function fetchJobStatus(jobId: string): Promise<ProcessingJobStatus> {
-  const res = await fetch(`${API_BASE}/jobs/${jobId}`);
+  // The stored key (if any) rides along so poll-driven stepped processing
+  // of chunked media can advance with the user's own key; it is never
+  // stored server-side.
+  const key = getStoredApiKey();
+  const headers: Record<string, string> = {};
+  if (key) headers['X-Gemini-Api-Key'] = key;
+  const res = await fetch(`${API_BASE}/jobs/${jobId}`, { headers });
   if (!res.ok) throw new Error('Job status check failed');
   return await res.json();
 }

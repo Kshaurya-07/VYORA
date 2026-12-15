@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { MediaAnalysisResult, KeyTakeaway, ExamNote, ExamQuestion, Note, Bookmark, Quiz, Flashcard, MindMap, PreparationStatus, PreparedFeature } from '../../lib/types';
+import { MediaAnalysisResult, KeyTakeaway, ExamNote, ExamQuestion, Note, Bookmark, Quiz, Flashcard, MindMap, ConceptGraph, PreparationStatus, PreparedFeature } from '../../lib/types';
 import { VideoPlayer, VideoPlayerHandle, formatTimestamp, parseTimestamp } from '../VideoPlayer';
 import { QuizPanel } from '../QuizPanel';
 import { FlashcardsPanel } from '../Flashcards';
@@ -7,6 +7,7 @@ import { DoubtButton } from '../DoubtButton';
 import { AudioPlayer } from '../AudioPlayer';
 import { ExamMode } from '../ExamMode';
 import { MindMapDiagram } from '../MindMap';
+import { ConceptGraphDiagram } from '../ConceptGraph';
 import { ChapterDetailModal, TakeawayContextModal, TakeawayChapterRef } from '../ChapterDetailModal';
 import { SpatialTimeline3D } from '../3d/SpatialTimeline3D';
 import { KnowledgeMap3D, KnowledgeGraphNode, KnowledgeGraphLink } from '../3d/KnowledgeMap3D';
@@ -23,6 +24,7 @@ import {
   generateExamNote,
   generateExamQuestions,
   generateMindMap,
+  generateConceptGraph,
   fetchFlashcards,
   createFlashcard,
   deleteFlashcard,
@@ -181,6 +183,33 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     }
   };
 
+  // Interactive concept graph (step 4, EDT-013) — concepts + typed
+  // relations, shown alongside the mind-map in the same tab. Generated
+  // once per language, auto-prepared in the background, stored.
+  const [mapView, setMapView] = useState<'mindmap' | 'concept'>('mindmap');
+  const [conceptGraph, setConceptGraph] = useState<ConceptGraph | undefined>(
+    analysis.concept_graph
+  );
+  const [conceptGraphLanguage, setConceptGraphLanguage] = useState<string | undefined>(
+    analysis.concept_graph_language
+  );
+  const [isGeneratingConceptGraph, setIsGeneratingConceptGraph] = useState(false);
+  const [conceptGraphError, setConceptGraphError] = useState<string | null>(null);
+
+  const handleGenerateConceptGraph = async (language: string, force: boolean = false) => {
+    setIsGeneratingConceptGraph(true);
+    setConceptGraphError(null);
+    try {
+      const res = await generateConceptGraph(analysis.file_id, language, force);
+      setConceptGraph(res.concept_graph);
+      setConceptGraphLanguage(res.concept_graph_language || language);
+    } catch (err: any) {
+      setConceptGraphError(err.message || 'Failed to generate concept graph.');
+    } finally {
+      setIsGeneratingConceptGraph(false);
+    }
+  };
+
   const handleSummaryLanguageChange = async (code: string) => {
     setSummaryLanguage(code);
     // English is the base text — nothing to fetch for the summary.
@@ -226,6 +255,10 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     // Keep the mind-map in the global language too.
     if (mindmap && mindmapLanguage && mindmapLanguage !== code) {
       void handleGenerateMindMap(code);
+    }
+    // Keep the concept graph in the global language too.
+    if (conceptGraph && conceptGraphLanguage && conceptGraphLanguage !== code) {
+      void handleGenerateConceptGraph(code);
     }
   };
 
@@ -273,7 +306,8 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   };
 
   // Auto-preparation (step 2): quiz, flashcards, exam note, exam
-  // questions and mind-map are pre-generated in the background — after
+  // questions, mind-map and concept graph are pre-generated in the
+  // background — after
   // processing, and backfilled here when an older project is opened.
   // No Generate click anywhere; tabs show "Preparing" only while the
   // content is genuinely still being made, then swap in ready content.
@@ -319,6 +353,12 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
         if (details.mindmap) {
           setMindmap((prev) => prev ?? details.mindmap);
           setMindmapLanguage((prev) => prev ?? details.mindmap_language);
+        }
+        if (details.concept_graph) {
+          setConceptGraph((prev) => prev ?? details.concept_graph);
+          setConceptGraphLanguage(
+            (prev) => prev ?? details.concept_graph_language
+          );
         }
         if (cards) setFlashcards(cards);
       } catch {
@@ -624,7 +664,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     { id: 'exam' as const, label: 'Exam Mode', count: examQuestions?.length, desc: 'Likely exam questions, answers hidden until you tap' },
     { id: 'map' as const, label: '3D Map', desc: 'Explore the knowledge topology' },
     { id: 'notes' as const, label: 'Notes', count: notes.length + bookmarks.length, desc: 'Your notes and timestamp bookmarks' },
-    { id: 'mindmap' as const, label: 'Mind-map', desc: 'See the whole lecture as a branching map — click a node to jump there' },
+    { id: 'mindmap' as const, label: 'Mind-map', desc: 'See the whole lecture as a branching map, or explore how its concepts connect in the concept graph' },
   ];
   const activeTabDef = tabs.find((t) => t.id === activeTab) ?? tabs[0];
 
@@ -1140,6 +1180,40 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
                   )}
                 </div>
 
+                {/* View toggle: existing mind-map | interactive concept
+                    graph (step 4). Mind-map stays the default view. */}
+                <div className="flex items-center gap-1.5" role="tablist" aria-label="Map view">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mapView === 'mindmap'}
+                    onClick={() => setMapView('mindmap')}
+                    className={`px-3 py-1.5 rounded-sm border text-[11px] font-mono font-medium transition-colors cursor-pointer ${
+                      mapView === 'mindmap'
+                        ? 'bg-neutral-950 text-white border-neutral-950'
+                        : 'bg-white text-neutral-950 border-neutral-300 hover:border-neutral-950'
+                    }`}
+                  >
+                    Mind-map
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mapView === 'concept'}
+                    onClick={() => setMapView('concept')}
+                    className={`px-3 py-1.5 rounded-sm border text-[11px] font-mono font-medium transition-colors cursor-pointer ${
+                      mapView === 'concept'
+                        ? 'bg-neutral-950 text-white border-neutral-950'
+                        : 'bg-white text-neutral-950 border-neutral-300 hover:border-neutral-950'
+                    }`}
+                  >
+                    Concept graph
+                    {isPreparing('concept_graph') && !conceptGraph ? ' · preparing…' : ''}
+                  </button>
+                </div>
+
+                {mapView === 'mindmap' ? (
+                  <>
                 {mindmap && !isGeneratingMindMap ? (
                   <MindMapDiagram mindmap={mindmap} onSeek={handleSeek} />
                 ) : preparationFailed('mindmap') && !isGeneratingMindMap ? (
@@ -1169,6 +1243,67 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
 
                 {mindmapError && (
                   <p className="text-xs text-rose-600 font-mono">{mindmapError}</p>
+                )}
+                  </>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <h3 className="text-sm font-bold text-neutral-950">Concept graph</h3>
+                        <p className="text-xs text-neutral-500 mt-0.5">
+                          How the lecture&apos;s concepts connect — parents, prerequisites, parts
+                          and outcomes. Click any concept to explore it.
+                        </p>
+                      </div>
+                      {conceptGraph && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-[10px] font-mono text-neutral-400">
+                            in {getSummaryLanguageLabel(conceptGraphLanguage)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleGenerateConceptGraph(summaryLanguage, true)}
+                            disabled={isGeneratingConceptGraph}
+                            className="px-2.5 py-1 rounded-sm bg-neutral-950 text-white hover:bg-neutral-800 text-[11px] font-mono font-medium disabled:opacity-50 transition-colors cursor-pointer"
+                          >
+                            {isGeneratingConceptGraph ? 'Regenerating…' : 'Regenerate'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {conceptGraph && !isGeneratingConceptGraph ? (
+                      <ConceptGraphDiagram graph={conceptGraph} onSeek={handleSeek} />
+                    ) : preparationFailed('concept_graph') && !isGeneratingConceptGraph ? (
+                      <div className="space-y-3 py-4">
+                        <p className="text-xs text-neutral-600 leading-relaxed">
+                          The concept graph could not be prepared automatically. You can retry —
+                          the connected map of this lecture&apos;s concepts will appear here when
+                          it is ready.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={retryPreparation}
+                          className="px-4 py-2 rounded-sm bg-neutral-950 text-white hover:bg-neutral-800 text-xs font-mono font-medium transition-colors cursor-pointer"
+                        >
+                          Retry preparation
+                        </button>
+                      </div>
+                    ) : (
+                      <p className="text-xs text-neutral-500 font-mono flex items-center gap-2 py-8">
+                        <span className="w-1.5 h-1.5 rounded-full bg-neutral-950 animate-pulse" />
+                        <span>
+                          {isGeneratingConceptGraph
+                            ? `Generating concept graph in ${getSummaryLanguageLabel(summaryLanguage)}...`
+                            : 'Preparing your concept graph — extracting concepts and how they connect. It will appear here automatically.'}
+                        </span>
+                      </p>
+                    )}
+
+                    {conceptGraphError && (
+                      <p className="text-xs text-rose-600 font-mono">{conceptGraphError}</p>
+                    )}
+                  </div>
                 )}
               </div>
             )}

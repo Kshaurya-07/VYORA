@@ -1,3 +1,4 @@
+import re
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field, field_validator
 
@@ -438,6 +439,247 @@ class MindMapGenerationResult(BaseModel):
             )
 
         return MindMap(root=self.root, children=[_top(c) for c in self.children])
+
+
+# ---------------------------------------------------------------------------
+# Interactive concept graph (step 4, E-Cell EDT-013) —
+# POST /api/projects/{id}/concept-graph.
+#
+# Unlike the mind-map tree, this is a flat graph: concepts are nodes and
+# typed, directed relations are edges, so a concept can have several
+# parents / prerequisites / outcomes at once. Relation direction is fixed
+# by type:
+#   parent_of       source is the broader parent topic of target
+#   prerequisite_of source must be understood before target
+#   part_of         source is a component/part of target
+#   leads_to        source leads to / causes / results in target
+#   example_of      source is an example of target
+#   related_to      source and target are related (no stronger type fits)
+# The same flat model is the Gemini structured-output shape (no recursion
+# needed) and the stored shape; ``sanitize_concept_graph`` enforces the
+# size/validity limits on whatever Gemini returns before it is stored.
+# ---------------------------------------------------------------------------
+MAX_CONCEPT_GRAPH_CONCEPTS = 24
+MAX_CONCEPT_GRAPH_RELATIONS = 40
+CONCEPT_RELATION_TYPES = (
+    "parent_of",
+    "prerequisite_of",
+    "part_of",
+    "leads_to",
+    "example_of",
+    "related_to",
+)
+
+_RELATION_TYPE_ALIASES = {
+    "parent_of": "parent_of",
+    "parent": "parent_of",
+    "parent_child": "parent_of",
+    "parent-child": "parent_of",
+    "has_child": "parent_of",
+    "broader_than": "parent_of",
+    "prerequisite_of": "prerequisite_of",
+    "prerequisite": "prerequisite_of",
+    "prerequisite_for": "prerequisite_of",
+    "required_for": "prerequisite_of",
+    "needed_for": "prerequisite_of",
+    "part_of": "part_of",
+    "component_of": "part_of",
+    "belongs_to": "part_of",
+    "leads_to": "leads_to",
+    "causes": "leads_to",
+    "results_in": "leads_to",
+    "produces": "leads_to",
+    "example_of": "example_of",
+    "instance_of": "example_of",
+    "related_to": "related_to",
+    "related": "related_to",
+    "associated_with": "related_to",
+    "connected_to": "related_to",
+}
+
+
+def normalize_relation_type(value: Any) -> str:
+    """Map a Gemini-supplied relation type onto the canonical set."""
+    key = re.sub(r"[\s]+", "_", str(value or "").strip().lower())
+    return _RELATION_TYPE_ALIASES.get(key, "related_to")
+
+
+def _slugify_concept_id(value: Any, fallback: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", str(value or "").strip().lower()).strip("_")
+    return (slug or fallback)[:64]
+
+
+class ConceptNode(BaseModel):
+    """One concept in the interactive concept graph."""
+
+    id: str = Field(default="", description="Stable short slug id, unique in the graph (e.g. 'binary_search')")
+    label: str = Field(default="", description="Concept name, short (at most 6 words)")
+    explanation: str = Field(default="", description="Simple explanation of the concept, 1-2 lines")
+    importance: int = Field(default=2, description="Importance: 3 = core concept, 2 = important, 1 = supporting detail")
+    chapter: str = Field(default="", description="Chapter/topic title this concept comes from (empty if unknown)")
+    timestamp_seconds: Optional[float] = Field(
+        default=None,
+        description="Timestamp in seconds where this concept is discussed (null if unknown)",
+    )
+
+    @field_validator("label", mode="before")
+    @classmethod
+    def _shorten_label(cls, v: Any) -> str:
+        return _truncate_label_words(v)
+
+    @field_validator("explanation", mode="before")
+    @classmethod
+    def _trim_explanation(cls, v: Any) -> str:
+        return str(v or "").strip()[:400]
+
+    @field_validator("importance", mode="before")
+    @classmethod
+    def _coerce_importance(cls, v: Any) -> int:
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            return 2
+        return min(3, max(1, n))
+
+    @field_validator("timestamp_seconds", mode="before")
+    @classmethod
+    def _coerce_timestamp(cls, v: Any) -> Optional[float]:
+        if v is None:
+            return None
+        try:
+            n = float(v)
+        except (TypeError, ValueError):
+            return None
+        return n if n >= 0 else None
+
+
+class ConceptRelation(BaseModel):
+    """One typed, directed relation between two concepts (by id)."""
+
+    source: str = Field(default="", description="Id of the source concept")
+    target: str = Field(default="", description="Id of the target concept")
+    type: str = Field(
+        default="related_to",
+        description="Relation type: parent_of, prerequisite_of, part_of, leads_to, example_of or related_to",
+    )
+    label: str = Field(default="", description="Optional very short edge label (at most 4 words)")
+
+    @field_validator("type", mode="before")
+    @classmethod
+    def _normalize_type(cls, v: Any) -> str:
+        return normalize_relation_type(v)
+
+    @field_validator("label", mode="before")
+    @classmethod
+    def _shorten_label(cls, v: Any) -> str:
+        words = str(v or "").strip().split()
+        return " ".join(words[:4])
+
+
+class ConceptGraph(BaseModel):
+    """Stored interactive concept graph for a project
+    (POST /api/projects/{id}/concept-graph)."""
+
+    title: str = Field(default="", description="Central topic — the lecture title")
+    concepts: List[ConceptNode] = Field(
+        default_factory=list, description="Concepts extracted from the lecture (12-18)"
+    )
+    relations: List[ConceptRelation] = Field(
+        default_factory=list, description="Typed relations between the concepts"
+    )
+
+
+def sanitize_concept_graph(graph: ConceptGraph) -> ConceptGraph:
+    """Enforce concept-graph validity/size limits on a generated graph.
+
+    Drops blank/duplicate concepts (ids are slugified and de-duplicated,
+    relation endpoints are remapped to the final ids), caps the graph at
+    MAX_CONCEPT_GRAPH_CONCEPTS concepts (core concepts first) and
+    MAX_CONCEPT_GRAPH_RELATIONS relations, and drops self-loops,
+    duplicate edges and edges pointing at unknown/dropped concepts.
+    Returns a new graph; the caller decides whether what remains is
+    usable (enough concepts/relations) or a generation failure.
+    """
+    # Pass 1: unique, non-blank concepts; remember id remapping so
+    # relations written against Gemini's raw ids still resolve.
+    concepts: List[ConceptNode] = []
+    seen_labels = set()
+    seen_exact_ids = set()
+    # Exact raw ids win over slugified ones when resolving relations
+    # (two raw ids can slugify to the same value).
+    exact_id_remap: Dict[str, str] = {}
+    slug_id_remap: Dict[str, str] = {}
+    used_ids = set()
+    for raw in graph.concepts or []:
+        label = (raw.label or "").strip()
+        if not label or label.lower() in seen_labels:
+            continue
+        # A repeated exact id is the same concept emitted twice (relations
+        # referencing it resolve to the first copy).
+        if raw.id and str(raw.id) in seen_exact_ids:
+            continue
+        seen_labels.add(label.lower())
+        if raw.id:
+            seen_exact_ids.add(str(raw.id))
+        base_id = _slugify_concept_id(raw.id or label, f"concept_{len(concepts) + 1}")
+        final_id = base_id
+        suffix = 2
+        while final_id in used_ids:
+            final_id = f"{base_id}_{suffix}"
+            suffix += 1
+        used_ids.add(final_id)
+        if raw.id:
+            exact_id_remap.setdefault(str(raw.id), final_id)
+        slug_id_remap.setdefault(base_id, final_id)
+        concepts.append(ConceptNode(
+            id=final_id,
+            label=label,
+            explanation=raw.explanation,
+            importance=raw.importance,
+            chapter=(raw.chapter or "").strip()[:120],
+            timestamp_seconds=raw.timestamp_seconds,
+        ))
+
+    # Cap concepts, keeping core (importance 3) ones first; original
+    # order is preserved within each importance band.
+    if len(concepts) > MAX_CONCEPT_GRAPH_CONCEPTS:
+        ranked = sorted(range(len(concepts)),
+                        key=lambda i: (-concepts[i].importance, i))
+        keep = set(ranked[:MAX_CONCEPT_GRAPH_CONCEPTS])
+        concepts = [c for i, c in enumerate(concepts) if i in keep]
+    valid_ids = {c.id for c in concepts}
+
+    relations: List[ConceptRelation] = []
+    seen_edges = set()
+    for raw in graph.relations or []:
+        source = exact_id_remap.get(
+            str(raw.source or ""),
+            slug_id_remap.get(_slugify_concept_id(raw.source, ""), ""),
+        )
+        target = exact_id_remap.get(
+            str(raw.target or ""),
+            slug_id_remap.get(_slugify_concept_id(raw.target, ""), ""),
+        )
+        rel_type = normalize_relation_type(raw.type)
+        if not source or not target or source == target:
+            continue
+        if source not in valid_ids or target not in valid_ids:
+            continue
+        edge_key = (source, target, rel_type)
+        if edge_key in seen_edges:
+            continue
+        seen_edges.add(edge_key)
+        relations.append(ConceptRelation(
+            source=source, target=target, type=rel_type, label=raw.label,
+        ))
+        if len(relations) >= MAX_CONCEPT_GRAPH_RELATIONS:
+            break
+
+    return ConceptGraph(
+        title=str(graph.title or "").strip()[:120],
+        concepts=concepts,
+        relations=relations,
+    )
 
 
 class Chapter(BaseModel):

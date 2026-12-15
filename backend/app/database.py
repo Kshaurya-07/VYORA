@@ -220,6 +220,8 @@ def init_db():
             exam_questions_language TEXT,
             mindmap TEXT, -- JSON string of the generated MindMap tree
             mindmap_language TEXT,
+            concept_graph TEXT, -- JSON string of the generated ConceptGraph
+            concept_graph_language TEXT,
             FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
         )
         """)
@@ -297,8 +299,9 @@ def init_db():
 
         # 13. Feature Preparations Table (auto-preparation, step 2).
         # One row per (project, feature): quiz / flashcards / exam_note /
-        # exam_questions / mindmap are pre-generated after processing (and
-        # backfilled on project open) so no feature needs a Generate click.
+        # exam_questions / mindmap / concept_graph are pre-generated after
+        # processing (and backfilled on project open) so no feature needs
+        # a Generate click.
         # This table only tracks generation state (pending/running/ready/
         # failed + attempts) for resumability across serverless
         # invocations; the generated content itself lives in the existing
@@ -313,6 +316,48 @@ def init_db():
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (project_id, feature),
             FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+        )
+        """)
+
+        # 14. Chunked Upload Sessions Table (unlimited-length media, step 3).
+        # A large file arrives as <=4MiB chunks (Vercel's ~4.5MB function
+        # body limit) across many requests. The session row is the durable
+        # upload state: filename, total size, chunk geometry, which storage
+        # backend holds the bytes, and the project created on completion.
+        # There is deliberately NO total-size limit here.
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS upload_sessions (
+            upload_id TEXT PRIMARY KEY,
+            fingerprint TEXT,
+            filename TEXT NOT NULL,
+            media_type TEXT NOT NULL,
+            total_size BIGINT NOT NULL,
+            chunk_size BIGINT NOT NULL,
+            total_chunks BIGINT NOT NULL,
+            storage_backend TEXT NOT NULL DEFAULT 'postgres', -- 'postgres' | 'supabase'
+            status TEXT NOT NULL DEFAULT 'uploading', -- 'uploading', 'complete', 'failed'
+            project_id TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
+
+        # 15. Upload Chunks Table. One row per received chunk: this is the
+        # resume map (which indices the server already holds). `data` holds
+        # the bytes only for the Postgres backend; for the optional Supabase
+        # Storage backend the bytes live in a storage bucket and data is
+        # NULL. Rows are kept after completion so the assembled media can be
+        # streamed back with Range requests and forwarded to Gemini without
+        # ever materialising the whole file on the ephemeral function disk.
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS upload_chunks (
+            upload_id TEXT NOT NULL,
+            chunk_index BIGINT NOT NULL,
+            size BIGINT NOT NULL,
+            data BYTEA,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (upload_id, chunk_index),
+            FOREIGN KEY (upload_id) REFERENCES upload_sessions(upload_id) ON DELETE CASCADE
         )
         """)
 
@@ -350,6 +395,8 @@ def init_db():
             "quizzes",
             "flashcards",
             "feature_preparations",
+            "upload_sessions",
+            "upload_chunks",
         ):
             cursor.execute(f"ALTER TABLE {_table} ENABLE ROW LEVEL SECURITY")
 
@@ -367,6 +414,16 @@ def init_db():
             cursor.execute("ALTER TABLE processing_jobs ADD COLUMN fallback_history TEXT")
         if "correlation_id" not in job_cols:
             cursor.execute("ALTER TABLE processing_jobs ADD COLUMN correlation_id TEXT")
+        # Stepped processing (step 3): JSON state for chunked-media jobs
+        # (Gemini resumable-upload offset, extraction stage checkpoints)
+        # plus a lease so exactly one invocation advances the job at a
+        # time and a later invocation can resume after a kill/restart.
+        # step_state is internal only — never returned by the jobs API
+        # (it holds the Gemini resumable-upload session URL).
+        if "step_state" not in job_cols:
+            cursor.execute("ALTER TABLE processing_jobs ADD COLUMN step_state TEXT")
+        if "step_lease_until" not in job_cols:
+            cursor.execute("ALTER TABLE processing_jobs ADD COLUMN step_lease_until TIMESTAMP")
 
         cursor.execute(
             "SELECT column_name FROM information_schema.columns "
@@ -409,6 +466,10 @@ def init_db():
             cursor.execute("ALTER TABLE summaries ADD COLUMN mindmap TEXT")
         if "mindmap_language" not in summary_cols:
             cursor.execute("ALTER TABLE summaries ADD COLUMN mindmap_language TEXT")
+        if "concept_graph" not in summary_cols:
+            cursor.execute("ALTER TABLE summaries ADD COLUMN concept_graph TEXT")
+        if "concept_graph_language" not in summary_cols:
+            cursor.execute("ALTER TABLE summaries ADD COLUMN concept_graph_language TEXT")
 
         conn.commit()
 
