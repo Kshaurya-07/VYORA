@@ -43,6 +43,7 @@ It is powered by Google Gemini, FastAPI, Three.js, and React, with a dual-engine
 ### Video and speech analysis
 
 - Ingests MP4, WebM, MOV, AVI, MP3, WAV, and remote video streams
+- Long recordings upload in resumable chunks, so an interrupted upload can continue instead of starting over
 - Visual analysis, including slide changes, presentations, on-screen code and diagrams, and OCR text
 - Chapter segmentation with start and end timestamps and takeaways
 - Named entity extraction for people, technologies, and organisations, and action-item extraction (task, assignee/speaker, context, and timestamp)
@@ -60,7 +61,7 @@ It is powered by Google Gemini, FastAPI, Three.js, and React, with a dual-engine
 
 ### Quiz generation
 
-Generate a multiple-choice revision quiz from any processed recording.
+A multiple-choice revision quiz is prepared automatically for every processed recording — no separate Generate step.
 Each question has four options, one correct answer, a short
 explanation, and a timestamp citation that seeks the player to the
 moment the answer is discussed. One quiz is stored per project;
@@ -70,12 +71,14 @@ regenerating replaces it. Available in the workspace under the Quiz tab.
 
 - TL;DR and simple-words summaries, plus summaries in 14 languages (workspace language picker)
 - Key takeaways with timestamps and priority, and a revision checklist
-- Exam notes with AI-generated topic pictures, exam questions, and an Exam Mode for focused revision
+- Exam notes, exam questions, and an Exam Mode for focused revision
 - A Doubt button to ask a follow-up question about any part of a processed video
 - Flashcards generated from a processed project
 - An audio summary that reads the summary aloud
 - Cross-video search across all projects (titles, summaries, takeaways, and chapters)
 - A mind-map view linking a project's chapters and concepts
+- An interactive concept graph: selecting a concept node shows its detail, chapter, and a timestamp jump into the recording
+- Quiz, flashcards, exam note, exam questions, mind-map, and concept graph are prepared automatically once processing finishes, ready when the workspace opens
 - Export chooser: pick sections and export as Markdown, JSON, or image
 
 ### 3D interface
