@@ -11,6 +11,7 @@ Deployment: Vercel-only — see [MIGRATION.md](MIGRATION.md) for the current sta
 ## Table of Contents
 
 - [Overview](#overview)
+- [How to use](#how-to-use)
 - [Screenshots](#screenshots)
 - [Features](#features)
 - [System Architecture](#system-architecture)
@@ -29,6 +30,12 @@ Deployment: Vercel-only — see [MIGRATION.md](MIGRATION.md) for the current sta
 VYORA AI is a full-stack platform for analysing video and audio. Instead of treating video only as audio to transcribe, it combines visual scene analysis, audio transcripts, on-screen text, speaker sentiment, and structured entities into chapters, summaries, and a question-and-answer interface.
 
 It is powered by Google Gemini, FastAPI, Three.js, and React, with a dual-engine media player, a 3D timeline view, and source-grounded Q&A with clickable timestamp references.
+
+## How to use
+
+1. Open the [live site](https://vyora-6cis.vercel.app) and import a YouTube lecture, a video or audio file, or a classroom recording. Long recordings upload in resumable chunks.
+2. Wait for processing to finish. Chapters, the timestamped transcript, summaries, and key takeaways are prepared from the recording.
+3. Open the workspace to ask questions with timestamp citations, and use the study tools that are prepared automatically — quiz, flashcards, exam note, exam questions, mind-map, and the interactive concept graph — with no separate Generate step.
 
 ## Screenshots
 
@@ -131,6 +138,7 @@ VYORA-AI/
 │   ├── index.py
 │   └── requirements.txt
 ├── backend/
+│   ├── .env.example
 │   ├── app/
 │   │   ├── config.py
 │   │   ├── database.py
@@ -325,7 +333,7 @@ For full specifications, see `ENVIRONMENT_VARIABLES.md` in the repository.
 - `GET /api/projects/search` — Cross-video search across all projects (titles, summaries, takeaways, chapters)
 - `POST /api/chat` — Question answering against a processed project
 - `POST /api/projects/{project_id}/localize` — Summary in one of 14 languages; body `{ "language": "hi" }`
-- `POST /api/projects/{project_id}/exam-note` — Exam notes with AI-generated topic pictures
+- `POST /api/projects/{project_id}/exam-note` — Exam notes for a processed project
 - `POST /api/projects/{project_id}/exam-questions` — Exam questions for a processed project
 - `POST /api/projects/{project_id}/mindmap` — Mind-map of a project's chapters and concepts
 - `POST /api/projects/{project_id}/doubt` — Ask a follow-up question about part of a processed video
@@ -360,7 +368,7 @@ The backend test suite comprises 134 test functions across 18 modules, covering 
 | `test_doubt.py` | Doubt button follow-up explanations |
 | `test_e2e_video_pipeline.py` | End-to-end ingestion, background processing, and output schemas |
 | `test_exam_note.py` | Exam note generation |
-| `test_exam_note_images.py` | AI-generated pictures in exam notes |
+| `test_exam_note_images.py` | Exam-note image handling |
 | `test_exam_questions.py` | Exam question generation |
 | `test_failure_recovery_scenarios.py` | Recovery from corrupt files, 503 errors, and interrupted jobs |
 | `test_flashcards.py` | Flashcard generation |
